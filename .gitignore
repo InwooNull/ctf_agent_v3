@@ -25,3 +25,7 @@ config/*.env
 # ── python caches ──
 *.pyc
 __pycache__/
+
+# KoTH persistent cookie jar (session secret)
+connector/koth/cookies.pkl
+connector/koth/*.log
