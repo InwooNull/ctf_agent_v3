@@ -4,6 +4,9 @@
 Description=ctf_agent_v3 unattended practice lane
 After=docker.service network-online.target
 Wants=docker.service
+# never auto-restart more than a few times a minute
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -15,9 +18,6 @@ Environment=PATH=/home/__USER__/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/s
 ExecStart=/usr/bin/python3 -m ops.run_practice --cap 62 --poll 180
 Restart=on-failure
 RestartSec=30
-# never auto-restart more than a few times a minute
-StartLimitIntervalSec=300
-StartLimitBurst=5
 
 [Install]
 WantedBy=multi-user.target
