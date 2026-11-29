@@ -32,6 +32,7 @@ SOLVER_TOOLS = ["Bash", "BashOutput", "Read", "Write", "Edit", "Glob", "Grep", "
 def build(cap=70.0):
     STATE.mkdir(parents=True, exist_ok=True)
     queue = ProblemQueue(STATE / "problems.db")
+    queue.reset_running()   # recover challenges a prior killed run left mid-solve
     gate = UsageGate(cap_5h=cap, cap_weekly=cap)
     cost = CostModel(prior_pct=4.0)
     breaker = CyberBreaker(STATE / "breaker.json")

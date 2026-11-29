@@ -54,6 +54,12 @@ class ProblemQueue:
             (status, note[:500], now, 1 if count_attempt else 0, pid))
         self.db.commit()
 
+    def reset_running(self):
+        """On startup, release challenges left 'running' by a killed process back to retry."""
+        n = self.db.execute("UPDATE problems SET status='retry' WHERE status='running'").rowcount
+        self.db.commit()
+        return n
+
     def requeue_failed(self, category=None):
         """Called when knowledge/tools changed: give failed problems another (capped) try."""
         q = "UPDATE problems SET status='retry' WHERE status IN ('failed','error') AND attempts < ?"
