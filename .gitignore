@@ -29,3 +29,6 @@ __pycache__/
 # KoTH persistent cookie jar (session secret)
 connector/koth/cookies.pkl
 connector/koth/*.log
+
+# contest writeups contain real flags — keep local, never publish (public repo)
+writeups/

@@ -56,3 +56,11 @@ byte-identical; `sha256sum -c growth/governance_baseline.txt` must pass:
 
 Never auto-submit to a contest server. Surface the candidate flag + evidence to the
 user for manual submission (contest rules). No brute/repeat spray at any server.
+
+**Exception — Layer7 CTF 2026 only (user opted in, 2026-11-21):** auto-submission is
+allowed for ctf2026.layer7.kr, and ONLY via `connector.layer7_client.submit_guarded`
+(CLI: `python3 -m connector.layer7_client --submit l7_<id> 'Layer7{...}' --evidence <id>`).
+Submit only a flag produced by a real sandbox execution / target response that passed
+the verifier (never guessed). The guard enforces format, one attempt per flag, ≤3 wrong
+per challenge, 5s spacing, no retry on 429. Report every result to the user. A refusal
+from the guard ends auto-submission for that challenge — escalate to the user.
