@@ -1,0 +1,23 @@
+# systemd system service for the practice lane (install from ops/gram/04_enable_service.sh).
+# Runs as the normal user so `claude -p` uses that user's Max subscription (~/.claude).
+[Unit]
+Description=ctf_agent_v3 unattended practice lane
+After=docker.service network-online.target
+Wants=docker.service
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=/home/__USER__/ctf_agent_v3
+Environment=HOME=/home/__USER__
+Environment=PATH=/home/__USER__/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Usage cap (5h and weekly). Conservative while unattended; raise once trusted.
+ExecStart=/usr/bin/python3 -m ops.run_practice --cap 62 --poll 180
+Restart=on-failure
+RestartSec=30
+# never auto-restart more than a few times a minute
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

@@ -116,3 +116,24 @@ contests keep defaulting to the `ctf-solve` skill.
   two distinct challenges refused in one category within 24h pause that category until
   the user re-enables it.
 ```
+
+## Starting / stopping the lane (after images are built)
+
+```
+# one-time: seed + install + start the systemd service + logon keepalive
+wsl -u root -- bash ~/ctf_agent_v3/ops/gram/04_enable_service.sh inwoo
+
+# check it
+wsl -u root -- systemctl status ctf-practice
+wsl -- bash -lc "cd ~/ctf_agent_v3 && python3 -m ops.run_practice --status"
+
+# stop / start
+wsl -u root -- systemctl stop ctf-practice
+wsl -u root -- systemctl start ctf-practice
+```
+
+The loop caps usage at ~62% (5h and weekly) while unattended, growth stays OFF,
+concurrency 1, solver runs with --strict-mcp-config (no host connectors). Alerts
+go to store/practice/alerts.log until a Discord webhook is set in config/practice.env.
+Problem source is offline seeded challenges until the site collectors are added
+(those need a hand-logged-in session).

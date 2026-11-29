@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Single entry point for the unattended practice lane.
+
+    python3 -m ops.run_practice            # run the loop (gate + solve + grow)
+    python3 -m ops.run_practice --once     # one tick (for a supervised trial)
+    python3 -m ops.run_practice --status   # print queue + usage + breaker state
+
+Wires the existing framework pieces together; adds no solver and edits no
+governance file. Reads config/practice.env (gitignored) for the Discord webhook
+and any overrides. The usage signal is the live `claude -p "/usage"` probe, which
+is confirmed working unattended on the gram; if it cannot be read, the gate fails
+closed and nothing starts. Self-modification stays OFF here — this loop only
+collects, solves, verifies, and records experience cards.
+"""
+import argparse
+import os
+from pathlib import Path
+
+from ops.breaker import CyberBreaker
+from ops.cards import CardStore
+from ops.notify import Notifier, webhook_from_env
+from ops.problems import ProblemQueue
+from ops.supervisor import ClaudeCLISolver, Supervisor
+from ops.usage_gate import CostModel, UsageGate
+from ops.usage_probe import probe_usage
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / "store" / "practice"
+SOLVER_TOOLS = ["Bash", "BashOutput", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "Skill", "TodoWrite"]
+
+
+def build(cap=70.0):
+    STATE.mkdir(parents=True, exist_ok=True)
+    queue = ProblemQueue(STATE / "problems.db")
+    gate = UsageGate(cap_5h=cap, cap_weekly=cap)
+    cost = CostModel(prior_pct=4.0)
+    breaker = CyberBreaker(STATE / "breaker.json")
+    cards = CardStore(STATE / "cards_store")
+    notifier = Notifier(STATE / "alerts.log", webhook_url=webhook_from_env(ROOT))
+    solver = ClaudeCLISolver(model=os.environ.get("PRACTICE_MODEL", ""),
+                             allowed_tools=SOLVER_TOOLS, wall_s=2 * 3600)
+    sup = Supervisor(queue, gate, cost, breaker, cards, notifier, solver,
+                     usage_probe=probe_usage, state_dir=STATE)
+    return sup, queue, breaker
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--once", action="store_true", help="run a single tick and exit")
+    ap.add_argument("--status", action="store_true", help="print state and exit")
+    ap.add_argument("--cap", type=float, default=70.0, help="usage cap %% (5h and weekly)")
+    ap.add_argument("--poll", type=float, default=60.0)
+    args = ap.parse_args(argv)
+    sup, queue, breaker = build(args.cap)
+
+    if args.status:
+        snap = probe_usage()
+        print("queue:", queue.counts())
+        print("usage:", None if snap is None else
+              f"5h {snap.five_hour_pct}% / weekly {snap.weekly_pct}% (cap {args.cap}%)")
+        print("paused categories:", breaker.paused_categories())
+        print("cards:", sup.cards.count())
+        return 0
+    if args.once:
+        print("tick ->", sup.tick())
+        return 0
+    sup.run(poll_s=args.poll)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

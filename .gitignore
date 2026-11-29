@@ -32,3 +32,6 @@ connector/koth/*.log
 
 # contest writeups contain real flags — keep local, never publish (public repo)
 writeups/
+
+# practice lane secrets
+config/practice.env
