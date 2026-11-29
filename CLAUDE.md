@@ -35,6 +35,34 @@ experiment inside the category sandbox harness with the same budget/evidence/gov
 The WHITEHAT qualifier retrospective (Phase R) showed ad-hoc work loses budget
 discipline, checkpoint/resume, evidence capture, and the disclosure writeup log.
 
+## Practice lane — unattended growth on the LG gram (user opted in, 2026-11-29)
+
+When the user enables the `ops/` practice queue, unattended practice solving is
+allowed and is **not ad-hoc**: a Python supervisor launches one `claude -p` solver per
+challenge (never `--bare`); collection, triage, reproduce, verify and gating stay in the
+framework modules, and every experiment still runs through the category sandbox harness
+with the same budget / evidence / checkpoint / writeup rules. Freeform "풀어줘" and real
+contests keep defaulting to the `ctf-solve` skill.
+
+- **Billing:** Claude Max subscription only. No `ANTHROPIC_API_KEY` in the worker env, no
+  extra-usage. Stop everything and alert on any account / billing / auth error event.
+- **Usage gate:** start a new challenge only if 5-hour usage + expected per-challenge cost
+  ≤ 70% (and weekly ≤ 70%). No/stale signal → wait (fail-closed). Default concurrency 1.
+- **Sources:** practice/wargame sites (Dreamhack first, plus pwn.college, picoCTF,
+  CryptoHack, Root-Me, OverTheWire, PortSwigger Academy, public CTF archives) are
+  collected automatically at a low request rate, using a session the user logged in by
+  hand. Never solve CAPTCHAs or bypass login walls — skip that source and alert.
+  Benchmarks (NYU CTF Bench test, Cybench) are weekly evaluation only and never enter
+  the experience store.
+- **Submission:** a verified flag may be submitted once to the wargame site it came from.
+  The practice lane never submits to a contest server.
+- **Growth:** experience cards live outside `skills/` (store/practice/), verified-only
+  injection; self-modification stays off for the first ~4 weeks (baseline first); tool /
+  harness changes go to a weekly report for the user's approval.
+- **Cyber refusals:** a `[cyber]` refusal ends that challenge (no rephrasing / retry);
+  two distinct challenges refused in one category within 24h pause that category until
+  the user re-enables it.
+
 ## Modes — contest is the default, bench is opt-in
 
 - **contest (default):** a real competition. Network to the challenge target is
