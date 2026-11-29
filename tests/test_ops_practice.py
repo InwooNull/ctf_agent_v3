@@ -11,6 +11,7 @@ from ops.notify import Notifier
 from ops.problems import ProblemQueue
 from ops.supervisor import SolveResult, Supervisor, parse_stream
 from ops.usage_gate import CostModel, UsageGate, UsageSnapshot
+from ops.usage_probe import parse_usage_stream
 
 
 def snap(h5, wk, age=0, now=1000.0):
@@ -47,6 +48,32 @@ class GateTest(unittest.TestCase):
         self.assertAlmostEqual(r.five_hour_pct, 42.0)
         self.assertAlmostEqual(r.weekly_pct, 10.0)
         self.assertIsNone(UsageSnapshot.from_statusline({}, now=1).five_hour_pct)
+
+    def test_from_cli_text_real_gram_output(self):
+        # verbatim result text captured from `claude -p "/usage"` on the gram 2026-11-30
+        txt = ("You are currently using your subscription to power your Claude Code session: "
+               "27% used · resets Nov 30, 4:10am (Asia/Seoul)\n"
+               "Current week (all models): 49% used · resets Nov 30, 9am (Asia/Seoul)\n"
+               "Current week (Fable): 3% used · resets Nov 30, 9am (Asia/Seoul)\n")
+        limits = [{"kind": "session", "resets_at": "2026-11-29T19:10:00.030081+00:00"},
+                  {"kind": "week", "resets_at": "2026-11-30T00:00:00.030099+00:00"}]
+        s = UsageSnapshot.from_cli_text(txt, limits, now=1)
+        self.assertEqual((s.five_hour_pct, s.weekly_pct), (27.0, 49.0))
+        self.assertIsNotNone(s.five_hour_resets_at)
+        self.assertTrue(UsageGate(70, 70).decide(s, 4, now=1).allow)       # 27+4.8, 49+4.8 ok
+        s2 = UsageSnapshot.from_cli_text(txt.replace("49% used", "67% used"), limits, now=1)
+        self.assertFalse(UsageGate(70, 70).decide(s2, 4, now=1).allow)     # weekly 67+4.8 > 70
+
+    def test_parse_usage_stream(self):
+        stream = "\n".join(json.dumps(e) for e in [
+            {"type": "system", "subtype": "init"},
+            {"rate_limits": {"limits": [{"kind": "session", "resets_at": "2026-11-29T19:10:00+00:00"}]}},
+            {"type": "result", "result": "session: 27% used · resets x\nCurrent week (all models): 49% used · resets y"},
+        ])
+        s = parse_usage_stream(stream)
+        self.assertEqual((s.five_hour_pct, s.weekly_pct), (27.0, 49.0))
+        self.assertIsNone(parse_usage_stream('{"type":"result","result":"no numbers here"}'))
+        self.assertIsNone(parse_usage_stream(""))
 
     def test_cost_model_p95(self):
         c = CostModel(prior_pct=4.0, min_samples=3)

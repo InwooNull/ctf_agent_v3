@@ -12,9 +12,20 @@ statusLine JSON (`rate_limits.five_hour/seven_day.used_percentage`, `resets_at`)
 the Agent-SDK usage report are both documented; which one is readable from an
 unattended `claude -p` worker is measured on the gram before the gate goes live.
 """
+import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
+
+# `claude -p "/usage"` (v2.1.332) returns a result event whose text reads e.g.:
+#   "...power your Claude Code session: 27% used · resets Nov 30, 4:10am (Asia/Seoul)
+#    Current week (all models): 49% used · resets Nov 30, 9am (Asia/Seoul)
+#    Current week (Fable): 3% used · resets ..."
+# Percentages come from this text; the stream's structured rate_limits[].resets_at
+# (ISO8601) gives reset times. Confirmed working unattended on the gram 2026-11-30.
+_SESSION_PCT = re.compile(r"session:\s*(\d+)%\s*used", re.I)
+_WEEKLY_PCT = re.compile(r"week\s*\(all models\):\s*(\d+)%\s*used", re.I)
 
 
 @dataclass
@@ -33,6 +44,23 @@ class UsageSnapshot:
         return cls(_num(h5.get("used_percentage")), _num(wk.get("used_percentage")),
                    _num(h5.get("resets_at")), _num(wk.get("resets_at")),
                    time.time() if now is None else now, "statusline")
+
+    @classmethod
+    def from_cli_text(cls, result_text, rate_limits=None, now=None):
+        """Parse the `claude -p "/usage"` result text (+ optional structured limits)."""
+        now = time.time() if now is None else now
+        s = _SESSION_PCT.search(result_text or "")
+        w = _WEEKLY_PCT.search(result_text or "")
+        h5r = wkr = None
+        for lim in (rate_limits or []):
+            kind = str(lim.get("kind", "")).lower()
+            ra = _iso_epoch(lim.get("resets_at"))
+            if "session" in kind or "hour" in kind:
+                h5r = ra
+            elif "week" in kind or "day" in kind:
+                wkr = ra
+        return cls(float(s.group(1)) if s else None, float(w.group(1)) if w else None,
+                   h5r, wkr, now, "cli_usage")
 
     @classmethod
     def from_usage_report(cls, limits, now=None):
@@ -63,6 +91,18 @@ def _num(v):
     try:
         return None if v is None else float(v)
     except (TypeError, ValueError):
+        return None
+
+
+def _iso_epoch(s):
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
         return None
 
 
