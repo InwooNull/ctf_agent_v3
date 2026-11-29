@@ -13,7 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 from orchestrator import skill_pack  # noqa: E402
 
-DETAILS = ["ecc_dlog.md", "lattice.md", "prng.md", "rsa.md", "sym.md"]
+DETAILS = ["dsa.md", "ecc_dlog.md", "lattice.md", "prng.md", "rsa.md", "sym.md"]
 
 
 class TestCryptoPack(unittest.TestCase):

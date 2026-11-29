@@ -21,7 +21,7 @@ from orchestrator import skill_pack  # noqa: E402
 from solver import verifier  # noqa: E402
 
 DETAILS = ["archive.md", "crack.md", "disk.md", "encoding.md", "jail.md",
-           "memory.md", "pcap.md", "qr_barcode.md", "stego.md"]
+           "memory.md", "pcap.md", "qr_barcode.md", "stego.md", "usb_hid.md"]
 
 
 class TestMiscPack(unittest.TestCase):

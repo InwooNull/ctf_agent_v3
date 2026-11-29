@@ -36,7 +36,7 @@ class TestReverseRouterPack(unittest.TestCase):
     def test_detail_files_cover_each_route(self):
         names = {p.name for p in skill_pack.detail_files("reverse")}
         self.assertEqual(names, {"vm.md", "cfg_flatten.md", "constraints.md",
-                                 "antidebug.md", "stripped.md"})
+                                 "antidebug.md", "stripped.md", "lang_runtime.md"})
 
     def test_pack_names_no_challenge(self):
         full = skill_pack.load_pack("reverse", full=True)

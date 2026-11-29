@@ -13,7 +13,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from orchestrator import skill_pack  # noqa: E402
 
-EXPECTED_DETAIL = {"heap.md", "glibc_versions.md", "leaks.md", "rop.md"}
+EXPECTED_DETAIL = {"heap.md", "glibc_versions.md", "leaks.md", "rop.md",
+                   "fmtstr.md", "shellcode_seccomp.md"}
 
 
 class PwnPack(unittest.TestCase):
