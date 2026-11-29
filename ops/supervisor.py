@@ -246,18 +246,24 @@ class Supervisor:
         verdict = judge(res.candidate, problem.get("flag_format"), res.run_dir) if res.candidate else None
         if verdict == contest_evidence.VERIFIED:
             self.queue.mark(pid, "solved", f"{res.minutes} min")
-            for t in res.techniques[:3]:
-                self.cards.add(cat, t[:120], problem.get("meta", {}).get("title", pid), t,
-                               trust="verified", source="solve", challenge_ref=pid, model=res.model)
+            self._card_each(cat, pid, problem, res.techniques[:3], "verified", "solve", res.model)
             self.notify.send("solved", cid=pid, category=cat, minutes=res.minutes)
             return "solved"
         note = res.note or ("candidate not backed by a sandbox execution" if res.candidate else res.status)
         self.queue.mark(pid, "failed", note)
-        for t in res.techniques[:2]:
-            self.cards.add(cat, t[:120], problem.get("meta", {}).get("title", pid), t,
-                           trust="unverified", source="failure", challenge_ref=pid, model=res.model)
+        self._card_each(cat, pid, problem, res.techniques[:2], "unverified", "failure", res.model)
         self.notify.send("failed", cid=pid, category=cat, detail=note)
         return "failed"
+
+    def _card_each(self, cat, pid, problem, techniques, trust, source, model):
+        """Record one card per technique; never let a bad/leaky line fail the tick."""
+        title = problem.get("meta", {}).get("title", pid)
+        for t in techniques:
+            try:
+                self.cards.add(cat, t[:120], title, t, trust=trust, source=source,
+                               challenge_ref=pid, model=model)
+            except Exception:  # e.g. FlagLeak: a technique line echoed the flag — just skip it
+                continue
 
     def run(self, poll_s=60, max_ticks=None):
         if self.usage_probe is None:
