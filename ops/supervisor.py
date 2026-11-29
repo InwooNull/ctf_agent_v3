@@ -94,8 +94,11 @@ class ClaudeCLISolver:
         self.extra_args = extra_args or []
 
     def argv(self, prompt):
+        # --strict-mcp-config: ignore the host's global connectors (Gmail/Notion/Drive/...).
+        # The solver needs none of them, and excluding them is both a security boundary and
+        # what keeps headless init from stalling on cloud MCP handshakes.
         a = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
-             "--permission-mode", "dontAsk", "--permission-prompts", "none"]
+             "--strict-mcp-config", "--permission-mode", "dontAsk", "--permission-prompts", "none"]
         if self.allowed_tools:
             a += ["--allowedTools", ",".join(self.allowed_tools)]
         if self.model:
