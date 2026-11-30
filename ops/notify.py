@@ -13,17 +13,17 @@ import urllib.request
 from pathlib import Path
 
 TEMPLATES = {
-    "started":  "▶️ practice lane started ({detail})",
-    "waiting":  "⏸ usage gate: {detail}",
-    "resumed":  "▶️ resumed: {detail}",
-    "solved":   "✅ solved {cid} [{category}] in {minutes} min",
-    "failed":   "❌ gave up {cid} [{category}]: {detail}",
-    "breaker":  "🛑 category {category} paused after repeated cyber refusals — re-enable by hand",
-    "killswitch": "🚨 kill switch: {detail} — everything stopped, needs you",
-    "error":    "⚠️ supervisor error: {detail}",
-    "daily":    "📊 daily: {detail}",
-    "collected": "📥 collected {detail} new problems ({source})",
-    "dreamhack_auth": "🔑 Dreamhack session expired — auto-collect paused; refresh DREAMHACK_COOKIE and restart",
+    "started":  "▶️ 연습 루프 시작 ({detail})",
+    "waiting":  "⏸ 사용량 한도로 대기: {detail}",
+    "resumed":  "▶️ 재개: {detail}",
+    "solved":   "✅ 해결 {cid} [{category}] — {minutes}분",
+    "failed":   "❌ 실패 {cid} [{category}]: {detail}",
+    "breaker":  "🛑 {category} 분야 일시정지 (cyber 거부 반복) — 수동 재개 필요",
+    "killswitch": "🚨 킬스위치: {detail} — 전체 정지됨, 확인 필요",
+    "error":    "⚠️ supervisor 오류: {detail}",
+    "daily":    "📊 일일 요약: {detail}",
+    "collected": "📥 새 문제 {detail}개 수집 ({source})",
+    "dreamhack_auth": "🔑 Dreamhack 세션 만료 — 자동수집 정지됨; DREAMHACK_COOKIE 갱신 후 재시작 필요",
 }
 _SAFE = re.compile(r"[^\w\s.:/%+\-()\[\],#=]")
 

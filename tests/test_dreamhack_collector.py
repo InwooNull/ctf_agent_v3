@@ -68,6 +68,23 @@ class DreamhackLogicTest(unittest.TestCase):
             dh.list_challenges = orig
         self.assertEqual([c["id"] for c in sel], [2, 3])   # dh_1 skipped; page 1 -> 2 traversed
 
+    def test_select_balances_across_categories(self):
+        # a rev-flooded feed (raw list is solve-count ordered); balanced select must NOT skew
+        feed = [{"id": i, "tags": ["reversing"], "needs_vm": False, "is_beginner": True, "tier": 3} for i in range(1, 31)]
+        feed += [{"id": 100 + i, "tags": ["crypto"], "needs_vm": False, "is_beginner": True, "tier": 3} for i in range(10)]
+        feed += [{"id": 200 + i, "tags": ["misc"], "needs_vm": False, "is_beginner": True, "tier": 3} for i in range(10)]
+        orig = dh.list_challenges
+        dh.list_challenges = lambda page=1, **k: ({"results": feed, "next": None} if page == 1
+                                                  else {"results": [], "next": None})
+        try:
+            sel = dh.select(("crypto", "misc", "rev"), limit=6, max_tier=10, rate=0)
+        finally:
+            dh.list_challenges = orig
+        cats = [dh.category_of(c) for c in sel]
+        self.assertEqual(cats.count("crypto"), 2)   # 6 split evenly over 3 fields -> 2 each
+        self.assertEqual(cats.count("misc"), 2)
+        self.assertEqual(cats.count("rev"), 2)      # NOT 6 rev despite the flood
+
     def test_filename_from_disposition(self):
         class H(dict):
             def get(self, k, d=""):

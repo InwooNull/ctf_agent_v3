@@ -120,26 +120,38 @@ def pid_of(ch):
 
 
 def select(categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginner_only=False,
-           cookie=None, rate=1.5, max_pages=40, exclude_ids=()):
-    """Scan the public list and return up to `limit` collectible challenges whose pid is
-    not in `exclude_ids` (so auto-replenish keeps finding NEW problems by paging deeper)."""
+           cookie=None, rate=1.5, max_pages=40, exclude_ids=(), balanced=True):
+    """Scan the public list and return up to `limit` collectible challenges not already in
+    `exclude_ids`. With balanced=True (default) the result is round-robin across
+    `categories` — an equal share of each — so collection NEVER skews to one field (the
+    raw list is ordered by solve count, which otherwise floods the queue with one category).
+    balanced=False keeps plain list order."""
     exclude = set(exclude_ids or ())
-    out, page = [], 1
-    while len(out) < limit and page <= max_pages:
+    cats = list(categories)
+    buckets = {c: [] for c in cats}
+    target_each = max(1, -(-limit // len(cats))) if balanced else limit
+    page = 1
+    while page <= max_pages:
         data = list_challenges(page=page, page_size=50, cookie=cookie, rate=rate)
         results = data.get("results") or []
         if not results:
             break
         for ch in results:
-            if pid_of(ch) in exclude:
-                continue
-            if is_collectible(ch, categories, max_tier, beginner_only):
-                out.append(ch)
-                if len(out) >= limit:
-                    break
-        if not data.get("next"):
+            c = category_of(ch)
+            if c in buckets and len(buckets[c]) < target_each and pid_of(ch) not in exclude \
+                    and is_collectible(ch, categories, max_tier, beginner_only):
+                buckets[c].append(ch)
+        enough = (all(len(buckets[c]) >= target_each for c in cats) if balanced
+                  else sum(len(v) for v in buckets.values()) >= limit)
+        if enough or not data.get("next"):
             break
         page += 1
+    # interleave round-robin so no category leads, capped at limit
+    out = []
+    for i in range(target_each):
+        for c in cats:
+            if i < len(buckets[c]) and len(out) < limit:
+                out.append(buckets[c][i])
     return out
 
 
