@@ -16,6 +16,7 @@ import argparse
 import os
 from pathlib import Path
 
+from connector import dreamhack_client as dreamhack
 from ops.breaker import CyberBreaker
 from ops.cards import CardStore
 from ops.notify import Notifier, webhook_from_env
@@ -27,6 +28,29 @@ from ops.usage_probe import probe_usage
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / "store" / "practice"
 SOLVER_TOOLS = ["Bash", "BashOutput", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "Skill", "TodoWrite"]
+
+# Auto-collect (replenish) config — overridable via env in config/practice.env.
+DH_CATEGORIES = tuple(c.strip() for c in os.environ.get("DREAMHACK_CATEGORIES", "crypto,misc,rev").split(",") if c.strip())
+DH_MAX_TIER = int(os.environ.get("DREAMHACK_MAX_TIER", "6"))
+DH_BATCH = int(os.environ.get("DREAMHACK_BATCH", "12"))
+DH_INBOX = os.environ.get("DREAMHACK_INBOX") or str(ROOT.parent / "ctf_inbox")
+
+
+def _dreamhack_collector(queue):
+    """Closure the supervisor calls when the queue is low. Returns (added, auth_ok).
+    No cookie / expired session -> (0, False) so auto-collect pauses with one alert."""
+    def collect_once():
+        cookie = dreamhack._cookie_from_env(ROOT)
+        if not cookie:
+            return (0, False)
+        try:
+            added, _ = dreamhack.collect(queue, categories=DH_CATEGORIES, limit=DH_BATCH,
+                                         max_tier=DH_MAX_TIER, out_root=DH_INBOX, cookie=cookie,
+                                         log=lambda *a: None)
+            return (added, True)
+        except dreamhack.AuthError:
+            return (0, False)
+    return collect_once
 
 
 def build(cap=70.0):
@@ -40,8 +64,10 @@ def build(cap=70.0):
     notifier = Notifier(STATE / "alerts.log", webhook_url=webhook_from_env(ROOT))
     solver = ClaudeCLISolver(model=os.environ.get("PRACTICE_MODEL", ""),
                              allowed_tools=SOLVER_TOOLS, wall_s=2 * 3600)
+    # Wire auto-collect only when a Dreamhack cookie is configured (else leave it off).
+    collector = _dreamhack_collector(queue) if dreamhack._cookie_from_env(ROOT) else None
     sup = Supervisor(queue, gate, cost, breaker, cards, notifier, solver,
-                     usage_probe=probe_usage, state_dir=STATE)
+                     usage_probe=probe_usage, state_dir=STATE, collector=collector)
     return sup, queue, breaker
 
 

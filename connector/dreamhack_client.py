@@ -115,9 +115,15 @@ def is_collectible(ch, categories, max_tier, beginner_only):
     return True
 
 
+def pid_of(ch):
+    return f"dh_{ch['id']}"
+
+
 def select(categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginner_only=False,
-           cookie=None, rate=1.5, max_pages=20):
-    """Scan the public list and return up to `limit` collectible challenges (metadata only)."""
+           cookie=None, rate=1.5, max_pages=40, exclude_ids=()):
+    """Scan the public list and return up to `limit` collectible challenges whose pid is
+    not in `exclude_ids` (so auto-replenish keeps finding NEW problems by paging deeper)."""
+    exclude = set(exclude_ids or ())
     out, page = [], 1
     while len(out) < limit and page <= max_pages:
         data = list_challenges(page=page, page_size=50, cookie=cookie, rate=rate)
@@ -125,6 +131,8 @@ def select(categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginner_only=F
         if not results:
             break
         for ch in results:
+            if pid_of(ch) in exclude:
+                continue
             if is_collectible(ch, categories, max_tier, beginner_only):
                 out.append(ch)
                 if len(out) >= limit:
@@ -212,12 +220,15 @@ def download_file(cid, cookie, dest_dir, rate=1.5, timeout=120):
 
 
 def collect(queue, categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginner_only=False,
-            out_root="~/ctf_inbox", cookie=None, rate=1.5, log=print):
-    """Select challenges, download their files into isolated dirs, enqueue them.
-    Returns (added, skipped). Metadata is public; downloads need `cookie`."""
+            out_root="~/ctf_inbox", cookie=None, rate=1.5, log=print, exclude_ids=None):
+    """Select challenges (skipping `exclude_ids`, else those already in the queue),
+    download their files into isolated dirs, enqueue them. Returns (added, skipped).
+    Metadata is public; downloads need `cookie`. Raises AuthError if the session expired."""
     out_root = Path(os.path.expanduser(out_root))
+    if exclude_ids is None:
+        exclude_ids = queue.known_ids("dh_") if hasattr(queue, "known_ids") else ()
     chosen = select(categories, limit=limit, max_tier=max_tier, beginner_only=beginner_only,
-                    cookie=cookie, rate=rate)
+                    cookie=cookie, rate=rate, exclude_ids=exclude_ids)
     added, skipped = 0, 0
     for ch in chosen:
         cid = ch["id"]

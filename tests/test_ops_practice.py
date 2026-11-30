@@ -273,6 +273,55 @@ class SupervisorTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             s.run(max_ticks=1)
 
+    def test_queue_active_count_and_known_ids(self):
+        self.q.add("dh_1", "dreamhack", "crypto", "/c/1")
+        self.q.add("dh_2", "dreamhack", "rev", "/c/2")
+        self.q.mark("dh_2", "solved")
+        self.assertEqual(self.q.active_count(), 1)          # solved no longer active
+        self.assertEqual(self.q.known_ids("dh_"), {"dh_1", "dh_2"})
+
+    def test_replenish_collects_when_low(self):
+        s = self.sup([]); s.min_queue = 2
+        calls = []
+        def collector():
+            calls.append(1)
+            self.q.add("dh_9", "dreamhack", "crypto", "/c/9")
+            return (1, True)
+        s.collector = collector
+        s.maybe_replenish(now=10000.0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.q.active_count(), 1)
+
+    def test_replenish_skipped_when_queue_full(self):
+        for i in range(5):
+            self.q.add(f"dh_{i}", "dreamhack", "crypto", f"/c/{i}")
+        s = self.sup([]); s.min_queue = 2
+        calls = []
+        s.collector = lambda: (calls.append(1), (0, True))[1]
+        s.maybe_replenish(now=10000.0)
+        self.assertEqual(calls, [])
+
+    def test_replenish_cooldown(self):
+        s = self.sup([]); s.min_queue = 2; s.collect_cooldown_s = 1800
+        calls = []
+        s.collector = lambda: (calls.append(1), (0, True))[1]
+        s.maybe_replenish(now=10000.0)
+        s.maybe_replenish(now=10100.0)      # within cooldown
+        self.assertEqual(len(calls), 1)
+        s.maybe_replenish(now=12000.0)      # past cooldown
+        self.assertEqual(len(calls), 2)
+
+    def test_replenish_auth_expiry_disables_and_alerts(self):
+        s = self.sup([]); s.min_queue = 2
+        s.collector = lambda: (0, False)    # expired/missing session
+        s.maybe_replenish(now=10000.0)
+        self.assertTrue(s._collect_disabled)
+        hits = {"n": 0}
+        s.collector = lambda: (hits.__setitem__("n", hits["n"] + 1), (0, True))[1]
+        s.maybe_replenish(now=99999.0)      # stays disabled
+        self.assertEqual(hits["n"], 0)
+        self.assertIn("dreamhack_auth", (self.d / "alerts.log").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

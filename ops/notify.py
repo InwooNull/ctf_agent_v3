@@ -22,6 +22,8 @@ TEMPLATES = {
     "killswitch": "🚨 kill switch: {detail} — everything stopped, needs you",
     "error":    "⚠️ supervisor error: {detail}",
     "daily":    "📊 daily: {detail}",
+    "collected": "📥 collected {detail} new problems ({source})",
+    "dreamhack_auth": "🔑 Dreamhack session expired — auto-collect paused; refresh DREAMHACK_COOKIE and restart",
 }
 _SAFE = re.compile(r"[^\w\s.:/%+\-()\[\],#=]")
 

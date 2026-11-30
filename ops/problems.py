@@ -71,5 +71,23 @@ class ProblemQueue:
         self.db.commit()
         return n
 
+    def active_count(self, exclude_categories=()):
+        """Problems still solvable: status in (new, retry) with attempts under the cap.
+        This is what the loop can still pick up — the signal for auto-replenish."""
+        q = ("SELECT count(*) FROM problems WHERE status IN (?, ?) AND attempts < ?")
+        args = [*ACTIVE, self.max_attempts]
+        if exclude_categories:
+            q += " AND category NOT IN (%s)" % ",".join("?" * len(exclude_categories))
+            args += list(exclude_categories)
+        return self.db.execute(q, args).fetchone()[0]
+
+    def known_ids(self, prefix=""):
+        """Every challenge id already seen (any status) — so a collector skips re-adding."""
+        if prefix:
+            rows = self.db.execute("SELECT id FROM problems WHERE id LIKE ?", (prefix + "%",)).fetchall()
+        else:
+            rows = self.db.execute("SELECT id FROM problems").fetchall()
+        return {r[0] for r in rows}
+
     def counts(self):
         return dict(self.db.execute("SELECT status, count(*) FROM problems GROUP BY status").fetchall())

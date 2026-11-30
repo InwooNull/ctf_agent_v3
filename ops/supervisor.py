@@ -189,7 +189,8 @@ def build_prompt(problem, recall):
 
 class Supervisor:
     def __init__(self, queue, gate, cost_model, breaker, cards, notifier, solver,
-                 usage_probe: Optional[Callable] = None, state_dir=None, concurrency=1):
+                 usage_probe: Optional[Callable] = None, state_dir=None, concurrency=1,
+                 collector: Optional[Callable] = None, min_queue=4, collect_cooldown_s=1800):
         self.queue, self.gate, self.cost = queue, gate, cost_model
         self.breaker, self.cards, self.notify, self.solver = breaker, cards, notifier, solver
         self.usage_probe, self.concurrency = usage_probe, concurrency
@@ -197,6 +198,35 @@ class Supervisor:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.pause_file = self.state_dir / "PAUSE"
         self._last_wait = None
+        # auto-replenish: keep the queue fed so the solver never idles for lack of work.
+        # collector() -> (added:int, auth_ok:bool); auth_ok False means the session expired.
+        self.collector = collector
+        self.min_queue, self.collect_cooldown_s = min_queue, collect_cooldown_s
+        self._last_collect = 0.0
+        self._collect_disabled = False
+
+    def maybe_replenish(self, now):
+        """Top up the queue from the collector when it runs low. Runs independently of the
+        usage gate (collection spends no model usage), so the queue is full when usage resets."""
+        if not self.collector or self._collect_disabled:
+            return
+        if self.queue.active_count(exclude_categories=self.breaker.paused_categories()) >= self.min_queue:
+            return
+        if now - self._last_collect < self.collect_cooldown_s:
+            return
+        self._last_collect = now
+        self.heartbeat("collecting")
+        try:
+            added, auth_ok = self.collector()
+        except Exception as e:                       # a transient collect error never kills the loop
+            self.notify.send("error", detail=f"collect: {type(e).__name__}: {e}")
+            return
+        if not auth_ok:                              # expired/missing session: stop trying, alert once
+            self._collect_disabled = True
+            self.notify.send("dreamhack_auth")
+            return
+        if added:
+            self.notify.send("collected", detail=added, source="dreamhack")
 
     def heartbeat(self, status):
         (self.state_dir / "heartbeat.json").write_text(json.dumps({"ts": time.time(), "status": status}))
@@ -205,6 +235,7 @@ class Supervisor:
         now = time.time() if now is None else now
         if self.pause_file.exists():
             self.heartbeat("paused"); return "paused"
+        self.maybe_replenish(now)   # keep the queue fed (no model usage; before the gate)
         problem = self.queue.next(exclude_categories=self.breaker.paused_categories())
         if not problem:
             self.heartbeat("idle"); return "idle"

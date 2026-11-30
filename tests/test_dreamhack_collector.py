@@ -52,6 +52,22 @@ class DreamhackLogicTest(unittest.TestCase):
         self.assertEqual(dh._name_from_url("https://s3.aws.com/path/chal.zip?X-Amz-Sig=abc"), "chal.zip")
         self.assertEqual(dh._name_from_url("https://s3.aws.com/path/noext?sig=1"), "")
 
+    def test_select_excludes_known_and_pages(self):
+        pages = {
+            1: {"results": [{"id": 1, "tags": ["crypto"], "needs_vm": False, "is_beginner": True, "tier": 3},
+                            {"id": 2, "tags": ["crypto"], "needs_vm": False, "is_beginner": True, "tier": 3}],
+                "next": "p2"},
+            2: {"results": [{"id": 3, "tags": ["reversing"], "needs_vm": False, "is_beginner": True, "tier": 3}],
+                "next": None},
+        }
+        orig = dh.list_challenges
+        dh.list_challenges = lambda page=1, **k: pages.get(page, {"results": [], "next": None})
+        try:
+            sel = dh.select(("crypto", "rev"), limit=5, max_tier=10, rate=0, exclude_ids={"dh_1"})
+        finally:
+            dh.list_challenges = orig
+        self.assertEqual([c["id"] for c in sel], [2, 3])   # dh_1 skipped; page 1 -> 2 traversed
+
     def test_filename_from_disposition(self):
         class H(dict):
             def get(self, k, d=""):
