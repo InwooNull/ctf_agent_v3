@@ -42,6 +42,14 @@ class SubmitResultTest(unittest.TestCase):
         self.assertEqual(dh._submit_result(b'{"result": "correct"}', "application/json")[0], "correct")
         # unknown shape must NEVER come back as a false 'correct'
         self.assertEqual(dh._submit_result(b'<html>weird</html>', "text/html")[0], "error")
+        # a bare 2xx with no verdict is NEVER a solve (no false verified card)
+        self.assertEqual(dh._submit_result(b'{"id": 5, "created_at": "x"}', "application/json", 200)[0], "error")
+        # HTTP status only ever asserts 'incorrect' (DRF 4xx on a wrong flag)
+        self.assertEqual(dh._submit_result(b'{"detail": "nope"}', "application/json", 400)[0], "incorrect")
+        # Korean verdicts
+        self.assertEqual(dh._submit_result("정답입니다".encode(), "application/json", 200)[0], "correct")
+        self.assertEqual(dh._submit_result("오답입니다".encode(), "application/json", 400)[0], "incorrect")
+        self.assertEqual(dh._submit_result("이미 해결한 문제".encode(), "application/json", 200)[0], "already_solved")
 
 
 class SubmitterTest(unittest.TestCase):

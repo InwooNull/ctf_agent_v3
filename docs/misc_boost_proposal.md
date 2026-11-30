@@ -55,6 +55,11 @@
 
 - [x] 거버넌스 해시고정 7개 파일(`orchestrator/skill_pack.py`, `connector/submit_gate.py`, `solver/verifier.py`, `tools/web_service.py`, `tools/pwn_service.py`, `tools/sandbox.py`, `config/sandbox.json`) **미수정** — 세 레버 모두 비거버넌스 파일에서 구현. 적용 후 `sha256sum -c growth/governance_baseline.txt` 통과 확인.
 - [ ] **베이스라인 측정 영향 있음(중요):** 세 레버 모두 시스템을 측정 도중 바꾸므로, 순수 베이스라인(손 안 댄 상태)과 섞인다. → **권장: 현재 베이스라인 스냅샷(현 solve율·카드수)을 고정 저장한 뒤 적용**하고, 변경 전/후를 분리 측정.
+
+### 레버 1 구현 상태 (2026-11-30, commit 뒤따름)
+- 엔드포인트 **확정**: DH 웹 번들에서 `POST /api/v1/wargame/challenges/<id>/auth/` body `{"flag": ...}` 확인 (코드 기본값과 일치).
+- 응답 바디 형태는 라이브 미캡처 → 파서를 **거짓양성 0**으로 구현(명시적 정답 신호에만 correct; 4xx→incorrect; 모르는 2xx→error=미스, 날조 없음). 매 제출 바디가 `store/practice/submissions.jsonl`에 기록되므로 **켠 뒤 첫 응답들로 파서 확인·튜닝** 가능.
+- 전부 OFF 기본값(`DH_ORACLE=1`로 켬). 켜기 전 베이스라인 스냅샷 권장.
 - [ ] 자동제출은 contest 서버 금지, wargame(DH) 1회 가드 제출만 — CLAUDE.md "Submission" 조항 준수.
 - [ ] 적용은 사용자 승인 후. 자기수정 4주 OFF 원칙상, 이는 "베이스라인 우선"의 **의식적 완화**임을 기록.
 

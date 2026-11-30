@@ -293,10 +293,17 @@ def collect(queue, categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginne
 SUBMIT_PATH = os.environ.get("DREAMHACK_SUBMIT_PATH", "/api/v1/wargame/challenges/{cid}/auth/")
 
 
-def _submit_result(body, ctype):
+def _submit_result(body, ctype, http_status=None):
     """Map a Dreamhack flag-check response to (status, message), status one of
-    'correct' | 'incorrect' | 'already_solved' | 'error'. Defensive: an unrecognised
-    shape returns 'error' (never a false 'correct')."""
+    'correct' | 'incorrect' | 'already_solved' | 'error'.
+
+    Endpoint confirmed from the DH web bundle: POST /api/v1/wargame/challenges/<id>/auth/
+    with body {"flag": ...}. The exact success/failure BODY shape was not live-captured, so
+    this is deliberately conservative: 'correct' is returned ONLY on an explicit positive
+    signal (never inferred from a bare HTTP 200), so a surprising shape can MISS a real
+    solve ('error') but can NEVER fabricate one. The HTTP status only ever yields
+    'incorrect' (DRF rejects a wrong flag with 4xx). Every call's raw body is logged by
+    SubmitGate, so the parser can be tuned from the first real responses without guessing."""
     text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
     data = None
     if "json" in (ctype or "") or text[:1] in ("{", "["):
@@ -304,24 +311,29 @@ def _submit_result(body, ctype):
             data = json.loads(text)
         except ValueError:
             data = None
+    blob = text.lower()
+    if ("already" in blob and "solv" in blob) or "already been captured" in blob or "이미" in text:
+        return "already_solved", text[:200]
     if isinstance(data, dict):
         for k in ("solved", "correct", "is_correct", "success"):
             if isinstance(data.get(k), bool):
                 return ("correct" if data[k] else "incorrect"), text[:200]
-        rv = str(data.get("result") or data.get("status") or data.get("message") or "").lower()
-        if "already" in rv and "solv" in rv:
-            return "already_solved", text[:200]
+        rv = str(data.get("result") or data.get("status") or "").lower()
         if rv in ("correct", "solved", "success"):
             return "correct", text[:200]
         if any(w in rv for w in ("incorrect", "wrong", "invalid", "fail")):
             return "incorrect", text[:200]
-    blob = text.lower()
-    if "already" in blob and "solv" in blob:
-        return "already_solved", text[:200]
-    if any(w in blob for w in ("incorrect", "wrong flag", "invalid flag", "not correct")):
+    # explicit textual verdicts (EN + KO), negative checked before positive
+    if any(w in blob for w in ("incorrect", "wrong flag", "invalid flag", "not correct")) \
+            or any(w in text for w in ("오답", "틀렸", "올바르지")):
         return "incorrect", text[:200]
-    if any(w in blob for w in ("correct", "congratulation")):
+    if any(w in blob for w in ("correct", "congratulation", "congrats")) \
+            or any(w in text for w in ("정답", "축하", "맞췄", "해결")):
         return "correct", text[:200]
+    # no explicit verdict: fall back to HTTP status, but ONLY to assert 'incorrect'
+    # (a bare 2xx is never treated as a solve — avoids a false verified card).
+    if http_status is not None and http_status in (400, 406, 409, 422):
+        return "incorrect", text[:200]
     return "error", text[:200]
 
 
@@ -348,14 +360,15 @@ class DreamhackSubmitter:
         try:
             with urllib.request.urlopen(_req(url, cookie=self.cookie, method="POST",
                                              data=data, extra=extra), timeout=self.timeout) as resp:
-                return _submit_result(resp.read(), resp.headers.get("content-type", ""))
+                return _submit_result(resp.read(), resp.headers.get("content-type", ""),
+                                      getattr(resp, "status", 200))
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 raise RateLimited(f"dreamhack submit {cid}: HTTP 429")
             if e.code in (401, 403):
                 raise AuthError(f"submit {cid}: HTTP {e.code} (session invalid/expired)")
-            body = e.read() if hasattr(e, "read") else b""   # DRF often 400s a wrong flag with a body
-            return _submit_result(body, (e.headers.get("content-type", "") if e.headers else ""))
+            body = e.read() if hasattr(e, "read") else b""   # DRF 4xx a wrong flag with a body
+            return _submit_result(body, (e.headers.get("content-type", "") if e.headers else ""), e.code)
 
 
 def _cookie_from_env(root):
