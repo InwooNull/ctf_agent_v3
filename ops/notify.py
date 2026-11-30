@@ -79,8 +79,10 @@ class Notifier:
         return ok
 
     def _post(self, url, data, headers, stamp):
+        # Discord (Cloudflare) 403s the default urllib User-Agent, so always set one.
+        hdrs = {"User-Agent": "ctf-gram-notifier/1.0", **headers}
         try:
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
             urllib.request.urlopen(req, timeout=self.timeout).read()
             return True
         except Exception as e:  # alerting must never crash the supervisor

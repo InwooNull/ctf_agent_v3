@@ -350,6 +350,7 @@ class NotifyNtfyTest(unittest.TestCase):
         self.assertEqual(self.posts[-1]["url"], "https://ntfy.sh/mytopic")
         self.assertIn(b"account_on_hold", self.posts[-1]["data"])
         self.assertEqual(self.posts[-1]["headers"].get("priority"), "high")   # urgent kind
+        self.assertIn("user-agent", self.posts[-1]["headers"])                 # Discord/CF needs one
         n.send("solved", cid="dh_1", category="crypto", minutes=2)
         self.assertEqual(self.posts[-1]["headers"].get("priority"), "default")  # routine kind
 
