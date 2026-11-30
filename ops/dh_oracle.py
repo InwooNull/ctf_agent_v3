@@ -27,13 +27,21 @@ def _dh_numeric_id(problem):
     return pid[3:] if pid.startswith("dh_") and pid[3:] else None
 
 
-def _format_ok(candidate, flag_format):
-    """Cheap pre-filter: never spend a scored attempt on something not even shaped like
-    the challenge's flag (e.g. a hex digest or an error string the solver echoed)."""
+# A flag is <wrapper>{...}. Accept ANY wrapper, not just the collector's guessed
+# flag_format: that guess defaults to DH{...} and is often wrong (real challenges use
+# B1N4RY{...}, WaRP{...}, ...), so trusting it rejected correctly-shaped flags.
+_FLAG_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,19}\{[^}\s]{1,160}\}")
+
+
+def _clean_flag(candidate):
+    """Extract a <wrapper>{...} flag from a candidate that may carry trailing noise the
+    solver appended on the same token (e.g. 'DH{x}\\nTECHNIQUE: ...' captured greedily by
+    the CANDIDATE_FLAG parser). Returns the flag, or '' if the candidate isn't flag-shaped
+    (a hex digest, an error string) — in which case the oracle spends no submit."""
     if not candidate:
-        return False
-    pfx = (flag_format or "DH{...}").split("{", 1)[0] or "DH"
-    return bool(re.match(rf"^{re.escape(pfx)}\{{.+\}}$", candidate.strip()))
+        return ""
+    m = _FLAG_RE.search(str(candidate).strip())
+    return m.group(0) if m else ""
 
 
 def _env_flag(root, key):
@@ -61,10 +69,11 @@ class DhOracle:
         not a DH problem, bad format, dup/cap/auth/rate, or an unrecognised response).
         Never raises; never submits more than the gate allows."""
         cid = _dh_numeric_id(problem)
-        if not cid or not _format_ok(candidate, problem.get("flag_format")):
+        flag = _clean_flag(candidate)
+        if not cid or not flag:
             return None
         try:
-            status, _ = self.gate.submit_flag_value(cid, candidate)
+            status, _ = self.gate.submit_flag_value(cid, flag)
         except (sg.SubmitGateError, dh.AuthError):
             return None                      # dup / cap / not-authorized / expired session
         except Exception:

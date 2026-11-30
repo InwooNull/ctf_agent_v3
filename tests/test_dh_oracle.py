@@ -75,6 +75,17 @@ class SubmitterTest(unittest.TestCase):
                 self.sub.submit_flag("42", "DH{x}")
 
 
+class CleanFlagTest(unittest.TestCase):
+    def test_extracts_flag(self):
+        self.assertEqual(dh_oracle._clean_flag("DH{abc}"), "DH{abc}")
+        self.assertEqual(dh_oracle._clean_flag("DH{real}\\nTECHNIQUE: xor"), "DH{real}")
+        self.assertEqual(dh_oracle._clean_flag("B1N4RY{k3y_l0g1c}"), "B1N4RY{k3y_l0g1c}")
+        self.assertEqual(dh_oracle._clean_flag("  WaRP{x}  "), "WaRP{x}")
+        self.assertEqual(dh_oracle._clean_flag("flag is DH{z} ok"), "DH{z}")
+        self.assertEqual(dh_oracle._clean_flag("deadbeef0123"), "")
+        self.assertEqual(dh_oracle._clean_flag(""), "")
+
+
 class OracleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -88,6 +99,20 @@ class OracleTest(unittest.TestCase):
         with mock.patch("urllib.request.urlopen") as m:
             self.assertIsNone(orc.confirm({"id": "dh_1", "flag_format": "DH{...}"}, "deadbeef"))
             m.assert_not_called()
+
+    def test_polluted_candidate_is_cleaned_and_submitted(self):
+        # the CANDIDATE_FLAG parser sometimes captures trailing 'TECHNIQUE:' noise
+        orc = self._oracle()
+        with mock.patch("urllib.request.urlopen", return_value=_Resp('{"solved": true}')):
+            self.assertTrue(orc.confirm({"id": "dh_5", "flag_format": "DH{...}"},
+                                        "DH{real_flag}\\nTECHNIQUE: xor"))
+
+    def test_nonstandard_wrapper_accepted(self):
+        # collector's flag_format guess (DH{...}) is wrong; real flag is B1N4RY{...}
+        orc = self._oracle()
+        with mock.patch("urllib.request.urlopen", return_value=_Resp('{"solved": true}')):
+            self.assertTrue(orc.confirm({"id": "dh_6", "flag_format": "DH{...}"},
+                                        "B1N4RY{dyn4m1c_k3y}"))
 
     def test_non_dh_problem_skipped(self):
         orc = self._oracle()
