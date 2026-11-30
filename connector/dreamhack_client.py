@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Dreamhack wargame collector for the practice lane.
+
+NOT a governance file (the 7 hash-pinned files are untouched). stdlib-only.
+
+What Dreamhack exposes (verified 2026-11-30):
+  * Challenge LIST + DETAIL + description = PUBLIC (no auth):
+      GET https://dreamhack.io/api/v1/wargame/challenges/?page=&page_size=&...
+      GET https://dreamhack.io/api/v1/wargame/challenges/<id>/
+    Each challenge: id, title, tags ([category]), tier/tier_display (difficulty),
+    is_beginner, needs_vm (remote-instance challenges), description (often states the
+    flag format, e.g. `DH{}`).
+  * File DOWNLOAD requires the user's logged-in session (Django/DRF):
+      POST https://dreamhack.io/api/v1/wargame/challenges/<id>/download/
+    needs the session cookie AND a CSRF token (X-CSRFToken header matching the
+    csrf_token cookie) + Referer. A session-only POST returns 403; no session → 401.
+    The response 302-redirects to a presigned S3 URL holding the file.
+
+The session is supplied by the user as a raw Cookie header via config/practice.env
+(DREAMHACK_COOKIE=...), gitignored. It is never logged and never leaves the host. On
+401/403 the collector stops and the caller tells the user to refresh the cookie.
+Requests are paced (default 1.5s). Never solves a CAPTCHA or bypasses a login wall.
+
+Usage:
+    python3 -m connector.dreamhack_client --list --limit 20          # public, no auth
+    python3 -m connector.dreamhack_client --collect --limit 10 \
+        --out ~/ctf_inbox --queue store/practice/problems.db          # needs cookie
+"""
+import argparse
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+BASE = "https://dreamhack.io"
+API = BASE + "/api/v1/wargame/challenges/"
+UA = "ctf-agent-practice/1.0 (local research; low-rate)"
+
+# Dreamhack tag -> our harness category. pwn/web are collectible but note:
+# pwn binary exploitation is blocked by the cyber safeguard, and web/needs_vm
+# challenges need a per-user remote instance (skipped by default here).
+TAG_MAP = {
+    "crypto": "crypto", "cryptography": "crypto",
+    "reversing": "rev", "rev": "rev",
+    "misc": "misc", "forensic": "misc", "forensics": "misc",
+    "web": "web", "web-hacking": "web",
+    "pwnable": "pwn", "pwn": "pwn", "system": "pwn",
+}
+DEFAULT_CATEGORIES = ("crypto", "misc", "rev")
+
+# flag format stated in the description, e.g. "DH{}" / "DH{...}" / "dreamhack{...}"
+_FLAG_FMT = re.compile(r"\b([A-Za-z][A-Za-z0-9_]{1,15})\{[^}\n]{0,40}\}")
+_CSRF = re.compile(r"(?:^|;\s*)csrf[_]?token=([^;]+)")
+
+
+class AuthError(RuntimeError):
+    """Download refused for lack of a valid session (401/403) — refresh the cookie."""
+
+
+def _req(url, cookie=None, method="GET", data=None, extra=None, timeout=60):
+    headers = {"User-Agent": UA, "Accept": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if extra:
+        headers.update(extra)
+    return urllib.request.Request(url, data=data, method=method, headers=headers)
+
+
+def get_json(url, cookie=None, rate=0.0, timeout=30):
+    if rate:
+        time.sleep(rate)
+    with urllib.request.urlopen(_req(url, cookie=cookie), timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def list_challenges(page=1, page_size=50, cookie=None, extra_query="", rate=1.5):
+    q = f"?page={page}&page_size={page_size}&ordering=-cnt_solvers{extra_query}"
+    return get_json(API + q, cookie=cookie, rate=rate)
+
+
+def get_detail(cid, cookie=None, rate=1.5):
+    return get_json(f"{API}{cid}/", cookie=cookie, rate=rate)
+
+
+def category_of(ch):
+    for t in (ch.get("tags") or []):
+        if t.lower() in TAG_MAP:
+            return TAG_MAP[t.lower()]
+    return None
+
+
+def flag_format_from(description, default="DH{...}"):
+    """Pull the flag wrapper the description advertises; fall back to DH{...}."""
+    if not description:
+        return default
+    for m in _FLAG_FMT.finditer(description):
+        pfx = m.group(1)
+        if pfx.lower() not in ("http", "https", "e", "g", "x", "n", "if", "for"):
+            return f"{pfx}{{...}}"
+    return default
+
+
+def is_collectible(ch, categories, max_tier, beginner_only):
+    if ch.get("needs_vm"):           # remote-instance challenge: needs a per-user deploy
+        return False
+    if category_of(ch) not in categories:
+        return False
+    if beginner_only and not ch.get("is_beginner"):
+        return False
+    if max_tier is not None and isinstance(ch.get("tier"), int) and ch["tier"] > max_tier:
+        return False
+    return True
+
+
+def select(categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginner_only=False,
+           cookie=None, rate=1.5, max_pages=20):
+    """Scan the public list and return up to `limit` collectible challenges (metadata only)."""
+    out, page = [], 1
+    while len(out) < limit and page <= max_pages:
+        data = list_challenges(page=page, page_size=50, cookie=cookie, rate=rate)
+        results = data.get("results") or []
+        if not results:
+            break
+        for ch in results:
+            if is_collectible(ch, categories, max_tier, beginner_only):
+                out.append(ch)
+                if len(out) >= limit:
+                    break
+        if not data.get("next"):
+            break
+        page += 1
+    return out
+
+
+def _csrf_from_cookie(cookie):
+    m = _CSRF.search(cookie or "")
+    return m.group(1) if m else ""
+
+
+def _filename(headers, cid, ctype):
+    cd = headers.get("Content-Disposition", "") if headers else ""
+    m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^"\s;]+)', cd)
+    if m:
+        name = os.path.basename(m.group(1))
+        if name:
+            return name
+    ext = ".zip" if "zip" in (ctype or "") else ".bin"
+    return f"dh_{cid}{ext}"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def download_file(cid, cookie, dest_dir, rate=1.5, timeout=120):
+    """POST the download endpoint, follow the S3 redirect WITHOUT the Dreamhack cookie,
+    and save the file into dest_dir. Raises AuthError on 401/403."""
+    dest = Path(dest_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    csrf = _csrf_from_cookie(cookie)
+    extra = {"X-CSRFToken": csrf, "Referer": f"{BASE}/wargame/challenges/{cid}",
+             "Origin": BASE, "Content-Type": "application/json"}
+    req = _req(f"{API}{cid}/download/", cookie=cookie, method="POST", data=b"{}", extra=extra)
+    if rate:
+        time.sleep(rate)
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        resp = opener.open(req, timeout=timeout)
+        body, headers = resp.read(), resp.headers      # 200: file served directly
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise AuthError(f"download {cid}: HTTP {e.code} (session invalid/expired)")
+        if e.code in (301, 302, 303, 307, 308):
+            loc = e.headers.get("Location")
+            if not loc:
+                raise
+            with urllib.request.urlopen(                # presigned S3: NO dreamhack cookie
+                    urllib.request.Request(loc, headers={"User-Agent": UA}), timeout=timeout) as f:
+                body, headers = f.read(), f.headers
+        elif e.code == 404:
+            return None                                 # challenge has no downloadable file
+        else:
+            raise
+    name = _filename(headers, cid, headers.get("content-type", "") if headers else "")
+    path = dest / name
+    path.write_bytes(body)
+    return path
+
+
+def collect(queue, categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginner_only=False,
+            out_root="~/ctf_inbox", cookie=None, rate=1.5, log=print):
+    """Select challenges, download their files into isolated dirs, enqueue them.
+    Returns (added, skipped). Metadata is public; downloads need `cookie`."""
+    out_root = Path(os.path.expanduser(out_root))
+    chosen = select(categories, limit=limit, max_tier=max_tier, beginner_only=beginner_only,
+                    cookie=cookie, rate=rate)
+    added, skipped = 0, 0
+    for ch in chosen:
+        cid = ch["id"]
+        pid = f"dh_{cid}"
+        cat = category_of(ch)
+        cdir = out_root / pid
+        try:
+            detail = get_detail(cid, cookie=cookie, rate=rate)
+            desc = detail.get("description") or ""
+            fmt = flag_format_from(desc)
+            fpath = download_file(cid, cookie, cdir, rate=rate) if cookie else None
+            if fpath is None:
+                log(f"skip {pid} ({ch.get('title')!r}): no downloadable file")
+                skipped += 1
+                continue
+            (cdir / "description.md").write_text(desc, encoding="utf-8")
+            meta = {"title": ch.get("title"), "tier": ch.get("tier_display"),
+                    "tags": ch.get("tags"), "url": f"{BASE}/wargame/challenges/{cid}",
+                    "description": desc[:800]}
+            if queue.add(pid, "dreamhack", cat, str(cdir), flag_format=fmt, meta=meta):
+                added += 1
+                log(f"added {pid} [{cat}/{ch.get('tier_display')}] {ch.get('title')!r} -> {fpath.name}")
+            else:
+                skipped += 1
+        except AuthError as e:
+            log(f"AUTH: {e}")
+            raise
+        except Exception as e:                           # one bad challenge never kills the run
+            log(f"skip {pid}: {type(e).__name__}: {e}")
+            skipped += 1
+    return added, skipped
+
+
+def _cookie_from_env(root):
+    env = Path(root) / "config" / "practice.env"
+    if env.exists():
+        for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line.startswith("DREAMHACK_COOKIE="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return os.environ.get("DREAMHACK_COOKIE", "")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Dreamhack practice-lane collector")
+    ap.add_argument("--list", action="store_true", help="dry run: print selected challenges (no auth, no download)")
+    ap.add_argument("--collect", action="store_true", help="download + enqueue (needs DREAMHACK_COOKIE)")
+    ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--categories", default=",".join(DEFAULT_CATEGORIES))
+    ap.add_argument("--max-tier", type=int, default=10, help="skip harder than this tier int (Bronze≈1-5)")
+    ap.add_argument("--beginner-only", action="store_true")
+    ap.add_argument("--out", default="~/ctf_inbox")
+    ap.add_argument("--queue", default="store/practice/problems.db")
+    ap.add_argument("--rate", type=float, default=1.5, help="seconds between requests")
+    args = ap.parse_args(argv)
+    cats = tuple(c.strip() for c in args.categories.split(",") if c.strip())
+    root = Path(__file__).resolve().parents[1]
+
+    if args.list or not args.collect:
+        chosen = select(cats, limit=args.limit, max_tier=args.max_tier,
+                        beginner_only=args.beginner_only, rate=args.rate)
+        for ch in chosen:
+            print(f"{ch['id']:>5}  [{category_of(ch)}/{ch.get('tier_display')}]  "
+                  f"beginner={ch.get('is_beginner')}  {ch.get('title')}")
+        print(f"\n{len(chosen)} challenges selected (dry run; no files downloaded).")
+        return 0
+
+    cookie = _cookie_from_env(root)
+    if not cookie:
+        print("No DREAMHACK_COOKIE in config/practice.env or env — cannot download files.")
+        return 2
+    from ops.problems import ProblemQueue
+    queue = ProblemQueue(str((root / args.queue) if not os.path.isabs(args.queue) else Path(args.queue)))
+    added, skipped = collect(queue, categories=cats, limit=args.limit, max_tier=args.max_tier,
+                             beginner_only=args.beginner_only, out_root=args.out, cookie=cookie, rate=args.rate)
+    print(f"\ncollected: added={added} skipped={skipped}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
