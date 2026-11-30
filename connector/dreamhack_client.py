@@ -151,14 +151,35 @@ def _filename(headers, cid, ctype):
     return f"dh_{cid}{ext}"
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+def _url_from_download_body(body, ctype):
+    """The /download/ POST returns JSON holding a presigned S3 URL — a bare JSON string
+    "https://…", or an object like {"url": "https://…"}."""
+    if "json" not in (ctype or "") and body[:1] not in (b'"', b'{'):
         return None
+    try:
+        j = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if isinstance(j, str):
+        return j if j.startswith("http") else None
+    if isinstance(j, dict):
+        for k in ("url", "download_url", "file", "file_url"):
+            if isinstance(j.get(k), str) and j[k].startswith("http"):
+                return j[k]
+        return next((v for v in j.values() if isinstance(v, str) and v.startswith("http")), None)
+    return None
+
+
+def _name_from_url(url):
+    base = os.path.basename(url.split("?", 1)[0])
+    return base if base and "." in base else ""
 
 
 def download_file(cid, cookie, dest_dir, rate=1.5, timeout=120):
-    """POST the download endpoint, follow the S3 redirect WITHOUT the Dreamhack cookie,
-    and save the file into dest_dir. Raises AuthError on 401/403."""
+    """POST the download endpoint (session cookie + X-CSRFToken), read the presigned S3
+    URL it returns as JSON, then GET that URL (server-side, no CORS, no Dreamhack cookie)
+    and save the file into dest_dir. Raises AuthError on 401/403; returns None if the
+    challenge has no downloadable file."""
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
     csrf = _csrf_from_cookie(cookie)
@@ -167,27 +188,26 @@ def download_file(cid, cookie, dest_dir, rate=1.5, timeout=120):
     req = _req(f"{API}{cid}/download/", cookie=cookie, method="POST", data=b"{}", extra=extra)
     if rate:
         time.sleep(rate)
-    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        resp = opener.open(req, timeout=timeout)
-        body, headers = resp.read(), resp.headers      # 200: file served directly
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype, body = resp.headers.get("content-type", ""), resp.read()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise AuthError(f"download {cid}: HTTP {e.code} (session invalid/expired)")
-        if e.code in (301, 302, 303, 307, 308):
-            loc = e.headers.get("Location")
-            if not loc:
-                raise
-            with urllib.request.urlopen(                # presigned S3: NO dreamhack cookie
-                    urllib.request.Request(loc, headers={"User-Agent": UA}), timeout=timeout) as f:
-                body, headers = f.read(), f.headers
-        elif e.code == 404:
-            return None                                 # challenge has no downloadable file
-        else:
-            raise
-    name = _filename(headers, cid, headers.get("content-type", "") if headers else "")
+        if e.code == 404:
+            return None
+        raise
+
+    url = _url_from_download_body(body, ctype)
+    if url:
+        with urllib.request.urlopen(
+                urllib.request.Request(url, headers={"User-Agent": UA}), timeout=timeout) as f:
+            data, headers = f.read(), f.headers
+        name = _name_from_url(url) or _filename(headers, cid, headers.get("content-type", ""))
+    else:                                               # fallback: body itself is the file
+        data, name = body, _filename(None, cid, ctype)
     path = dest / name
-    path.write_bytes(body)
+    path.write_bytes(data)
     return path
 
 

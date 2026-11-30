@@ -37,6 +37,21 @@ class DreamhackLogicTest(unittest.TestCase):
         self.assertEqual(dh._csrf_from_cookie("csrftoken=XYZ"), "XYZ")
         self.assertEqual(dh._csrf_from_cookie("nothing=here"), "")
 
+    def test_download_body_url_parsing(self):
+        # bare JSON string (what Dreamhack actually returns)
+        self.assertEqual(dh._url_from_download_body(b'"https://s3/f.zip?sig=x"', "application/json"),
+                         "https://s3/f.zip?sig=x")
+        # object form
+        self.assertEqual(dh._url_from_download_body(b'{"url":"https://s3/f.bin"}', "application/json"),
+                         "https://s3/f.bin")
+        # not a url
+        self.assertIsNone(dh._url_from_download_body(b'"not a url"', "application/json"))
+        self.assertIsNone(dh._url_from_download_body(b'binary\x00stuff', "application/octet-stream"))
+
+    def test_name_from_url(self):
+        self.assertEqual(dh._name_from_url("https://s3.aws.com/path/chal.zip?X-Amz-Sig=abc"), "chal.zip")
+        self.assertEqual(dh._name_from_url("https://s3.aws.com/path/noext?sig=1"), "")
+
     def test_filename_from_disposition(self):
         class H(dict):
             def get(self, k, d=""):
