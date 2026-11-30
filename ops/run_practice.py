@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 
 from connector import dreamhack_client as dreamhack
+from ops import dh_oracle
 from ops.breaker import CyberBreaker
 from ops.cards import CardStore
 from ops.notify import Notifier, ntfy_from_env, webhook_from_env
@@ -67,8 +68,9 @@ def build(cap=70.0):
                              allowed_tools=SOLVER_TOOLS, wall_s=2 * 3600)
     # Wire auto-collect only when a Dreamhack cookie is configured (else leave it off).
     collector = _dreamhack_collector(queue) if dreamhack._cookie_from_env(ROOT) else None
+    oracle = dh_oracle.build(ROOT)   # Lever 1: None unless DH_ORACLE=1 (off by default)
     sup = Supervisor(queue, gate, cost, breaker, cards, notifier, solver,
-                     usage_probe=probe_usage, state_dir=STATE, collector=collector)
+                     usage_probe=probe_usage, state_dir=STATE, collector=collector, oracle=oracle)
     return sup, queue, breaker
 
 
@@ -88,6 +90,7 @@ def main(argv=None):
               f"5h {snap.five_hour_pct}% / weekly {snap.weekly_pct}% (cap {args.cap}%)")
         print("paused categories:", breaker.paused_categories())
         print("cards:", sup.cards.count())
+        print("dh_oracle:", "ON" if sup.oracle else "OFF (Lever 1; set DH_ORACLE=1 to enable)")
         return 0
     if args.once:
         print("tick ->", sup.tick())

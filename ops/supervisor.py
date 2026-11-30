@@ -190,10 +190,15 @@ def build_prompt(problem, recall):
 class Supervisor:
     def __init__(self, queue, gate, cost_model, breaker, cards, notifier, solver,
                  usage_probe: Optional[Callable] = None, state_dir=None, concurrency=1,
-                 collector: Optional[Callable] = None, min_queue=4, collect_cooldown_s=1800):
+                 collector: Optional[Callable] = None, min_queue=4, collect_cooldown_s=1800,
+                 oracle: Optional[Callable] = None):
         self.queue, self.gate, self.cost = queue, gate, cost_model
         self.breaker, self.cards, self.notify, self.solver = breaker, cards, notifier, solver
         self.usage_probe, self.concurrency = usage_probe, concurrency
+        # Lever 1 (opt-in, off unless wired): oracle(problem, candidate) -> True|False|None,
+        # a second-chance verification against the wargame's own scorer when sandbox
+        # evidence can't self-confirm a produced candidate. None = behave exactly as before.
+        self.oracle = oracle
         self.state_dir = Path(state_dir or PROJECT_ROOT / "store" / "practice")
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.pause_file = self.state_dir / "PAUSE"
@@ -280,6 +285,19 @@ class Supervisor:
             self._card_each(cat, pid, problem, res.techniques[:3], "verified", "solve", res.model)
             self.notify.send("solved", cid=pid, category=cat, minutes=res.minutes)
             return "solved"
+        # Lever 1 (opt-in): sandbox evidence couldn't self-verify a produced candidate —
+        # confirm it once against the wargame's own scorer (SubmitGate-guarded). A DH
+        # "correct" is ground truth, so it counts as a verified solve + a verified card.
+        if res.candidate and self.oracle:
+            try:
+                confirmed = self.oracle(problem, res.candidate)
+            except Exception as e:                       # oracle must never break a tick
+                confirmed, _ = None, self.notify.send("error", detail=f"oracle: {type(e).__name__}")
+            if confirmed:
+                self.queue.mark(pid, "solved", f"{res.minutes} min (oracle)")
+                self._card_each(cat, pid, problem, res.techniques[:3], "verified", "solve", res.model)
+                self.notify.send("solved", cid=pid, category=cat, minutes=res.minutes)
+                return "solved"
         note = res.note or ("candidate not backed by a sandbox execution" if res.candidate else res.status)
         self.queue.mark(pid, "failed", note)
         self._card_each(cat, pid, problem, res.techniques[:2], "unverified", "failure", res.model)

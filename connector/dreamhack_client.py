@@ -274,6 +274,90 @@ def collect(queue, categories=DEFAULT_CATEGORIES, limit=10, max_tier=10, beginne
     return added, skipped
 
 
+# --------------------------------------------------------------------------
+# Flag submission — the practice-lane VERIFICATION ORACLE (Lever 1).
+#
+# When the supervisor's sandbox re-verification can't self-confirm a produced
+# candidate, it may confirm the flag against Dreamhack's OWN scorer by submitting
+# it once. This is the wargame site the challenge came from, never a contest server.
+#
+# Submission is funnelled through connector.submit_gate.SubmitGate (unmodified,
+# hash-pinned): one flag at most once, <=5 scored attempts/challenge, 429 backoff,
+# append-only sha256 log, crash-safe. DreamhackSubmitter is only the thin network
+# adapter the gate drives via submit_flag(cid, flag) -> (status, message).
+#
+# ENDPOINT NOTE: the flag-check path is Dreamhack's known wargame pattern; it and the
+# JSON shape are overridable via env (DREAMHACK_SUBMIT_PATH) so the oracle can be
+# corrected without a code change, and the oracle is OFF by default (see ops.dh_oracle)
+# so nothing is ever submitted until a live capture confirms this endpoint.
+SUBMIT_PATH = os.environ.get("DREAMHACK_SUBMIT_PATH", "/api/v1/wargame/challenges/{cid}/auth/")
+
+
+def _submit_result(body, ctype):
+    """Map a Dreamhack flag-check response to (status, message), status one of
+    'correct' | 'incorrect' | 'already_solved' | 'error'. Defensive: an unrecognised
+    shape returns 'error' (never a false 'correct')."""
+    text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
+    data = None
+    if "json" in (ctype or "") or text[:1] in ("{", "["):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+    if isinstance(data, dict):
+        for k in ("solved", "correct", "is_correct", "success"):
+            if isinstance(data.get(k), bool):
+                return ("correct" if data[k] else "incorrect"), text[:200]
+        rv = str(data.get("result") or data.get("status") or data.get("message") or "").lower()
+        if "already" in rv and "solv" in rv:
+            return "already_solved", text[:200]
+        if rv in ("correct", "solved", "success"):
+            return "correct", text[:200]
+        if any(w in rv for w in ("incorrect", "wrong", "invalid", "fail")):
+            return "incorrect", text[:200]
+    blob = text.lower()
+    if "already" in blob and "solv" in blob:
+        return "already_solved", text[:200]
+    if any(w in blob for w in ("incorrect", "wrong flag", "invalid flag", "not correct")):
+        return "incorrect", text[:200]
+    if any(w in blob for w in ("correct", "congratulation")):
+        return "correct", text[:200]
+    return "error", text[:200]
+
+
+class DreamhackSubmitter:
+    """Network adapter for SubmitGate: submit_flag(cid, flag) -> (status, message).
+
+    Uses the user's session cookie (the same one the collector uses, via
+    config/practice.env). Raises connector.ctfd_client.RateLimited on HTTP 429 so the
+    gate backs off, and AuthError on 401/403 so the caller can alert on an expired
+    session. Never retries on its own — the gate owns retry/backoff."""
+
+    def __init__(self, cookie, rate=5.0, timeout=30):
+        self.cookie, self.rate, self.timeout = cookie, rate, timeout
+
+    def submit_flag(self, cid, flag):
+        from connector.ctfd_client import RateLimited   # same class SubmitGate backs off on
+        csrf = _csrf_from_cookie(self.cookie)
+        extra = {"X-CSRFToken": csrf, "Referer": f"{BASE}/wargame/challenges/{cid}",
+                 "Origin": BASE, "Content-Type": "application/json"}
+        url = BASE + SUBMIT_PATH.format(cid=cid)
+        data = json.dumps({"flag": flag}).encode("utf-8")
+        if self.rate:
+            time.sleep(self.rate)
+        try:
+            with urllib.request.urlopen(_req(url, cookie=self.cookie, method="POST",
+                                             data=data, extra=extra), timeout=self.timeout) as resp:
+                return _submit_result(resp.read(), resp.headers.get("content-type", ""))
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                raise RateLimited(f"dreamhack submit {cid}: HTTP 429")
+            if e.code in (401, 403):
+                raise AuthError(f"submit {cid}: HTTP {e.code} (session invalid/expired)")
+            body = e.read() if hasattr(e, "read") else b""   # DRF often 400s a wrong flag with a body
+            return _submit_result(body, (e.headers.get("content-type", "") if e.headers else ""))
+
+
 def _cookie_from_env(root):
     env = Path(root) / "config" / "practice.env"
     if env.exists():
