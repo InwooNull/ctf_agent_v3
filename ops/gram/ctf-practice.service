@@ -14,8 +14,8 @@ User=__USER__
 WorkingDirectory=/home/__USER__/ctf_agent_v3
 Environment=HOME=/home/__USER__
 Environment=PATH=/home/__USER__/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# Usage cap (5h and weekly). Conservative while unattended; raise once trusted.
-ExecStart=/usr/bin/python3 -m ops.run_practice --cap 62 --poll 180
+# Usage cap (5h and weekly). 70% leaves the user the other 30% of their Max window.
+ExecStart=/usr/bin/python3 -m ops.run_practice --cap 70 --poll 180
 Restart=on-failure
 RestartSec=30
 
