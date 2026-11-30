@@ -305,6 +305,7 @@ def _submit_result(body, ctype, http_status=None):
     'incorrect' (DRF rejects a wrong flag with 4xx). Every call's raw body is logged by
     SubmitGate, so the parser can be tuned from the first real responses without guessing."""
     text = body.decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body or "")
+    msg = text[:900]          # keep enough of the body to tune the parser from real responses
     data = None
     if "json" in (ctype or "") or text[:1] in ("{", "["):
         try:
@@ -313,28 +314,37 @@ def _submit_result(body, ctype, http_status=None):
             data = None
     blob = text.lower()
     if ("already" in blob and "solv" in blob) or "already been captured" in blob or "이미" in text:
-        return "already_solved", text[:200]
+        return "already_solved", msg
     if isinstance(data, dict):
         for k in ("solved", "correct", "is_correct", "success"):
             if isinstance(data.get(k), bool):
-                return ("correct" if data[k] else "incorrect"), text[:200]
+                return ("correct" if data[k] else "incorrect"), msg
+        # Dreamhack /auth/ returns the user's score state ({"previous": {...}, "current":
+        # {...}}); a correct solve raises wargame_score, so compare the two. Robust and
+        # false-positive-safe: 'correct' only when current is STRICTLY greater.
+        prev, cur = data.get("previous"), (data.get("current") or data.get("now") or data.get("after"))
+        if isinstance(prev, dict) and isinstance(cur, dict):
+            ps, cs = prev.get("wargame_score"), cur.get("wargame_score")
+            if isinstance(ps, (int, float)) and isinstance(cs, (int, float)):
+                return ("correct" if cs > ps else "incorrect"), msg
         rv = str(data.get("result") or data.get("status") or "").lower()
         if rv in ("correct", "solved", "success"):
-            return "correct", text[:200]
+            return "correct", msg
         if any(w in rv for w in ("incorrect", "wrong", "invalid", "fail")):
-            return "incorrect", text[:200]
+            return "incorrect", msg
     # explicit textual verdicts (EN + KO), negative checked before positive
     if any(w in blob for w in ("incorrect", "wrong flag", "invalid flag", "not correct")) \
             or any(w in text for w in ("오답", "틀렸", "올바르지")):
-        return "incorrect", text[:200]
+        return "incorrect", msg
     if any(w in blob for w in ("correct", "congratulation", "congrats")) \
             or any(w in text for w in ("정답", "축하", "맞췄", "해결")):
-        return "correct", text[:200]
+        return "correct", msg
     # no explicit verdict: fall back to HTTP status, but ONLY to assert 'incorrect'
-    # (a bare 2xx is never treated as a solve — avoids a false verified card).
+    # (a bare 2xx is never treated as a solve — avoids a false verified card). The full
+    # body is logged (msg), so an unrecognised shape surfaces for a follow-up tune.
     if http_status is not None and http_status in (400, 406, 409, 422):
-        return "incorrect", text[:200]
-    return "error", text[:200]
+        return "incorrect", msg
+    return "error", msg
 
 
 class DreamhackSubmitter:

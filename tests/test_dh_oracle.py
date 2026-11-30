@@ -50,6 +50,13 @@ class SubmitResultTest(unittest.TestCase):
         self.assertEqual(dh._submit_result("정답입니다".encode(), "application/json", 200)[0], "correct")
         self.assertEqual(dh._submit_result("오답입니다".encode(), "application/json", 400)[0], "incorrect")
         self.assertEqual(dh._submit_result("이미 해결한 문제".encode(), "application/json", 200)[0], "already_solved")
+        # Dreamhack /auth/ score-state shape: correct when current score > previous
+        up = b'{"previous":{"wargame_score":42},"current":{"wargame_score":56}}'
+        self.assertEqual(dh._submit_result(up, "application/json", 200)[0], "correct")
+        same = b'{"previous":{"wargame_score":42},"current":{"wargame_score":42}}'
+        self.assertEqual(dh._submit_result(same, "application/json", 200)[0], "incorrect")
+        # only 'previous' (no 'current' yet) -> unrecognised, never a false correct
+        self.assertEqual(dh._submit_result(b'{"previous":{"wargame_score":42}}', "application/json", 200)[0], "error")
 
 
 class SubmitterTest(unittest.TestCase):
