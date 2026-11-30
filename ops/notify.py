@@ -32,21 +32,33 @@ def _clean(v, n=200):
     return _SAFE.sub("", str(v).replace("\n", " "))[:n]
 
 
-def webhook_from_env(project_root):
-    url = os.environ.get("DISCORD_WEBHOOK_URL")
+def _from_env(project_root, key):
+    val = os.environ.get(key)
     env = Path(project_root) / "config" / "practice.env"
-    if not url and env.exists():
+    if not val and env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
-            if line.startswith("DISCORD_WEBHOOK_URL="):
-                url = line.split("=", 1)[1].strip()
-    return url or None
+            if line.startswith(key + "="):
+                val = line.split("=", 1)[1].strip()
+    return val or None
+
+
+def webhook_from_env(project_root):
+    return _from_env(project_root, "DISCORD_WEBHOOK_URL")
+
+
+def ntfy_from_env(project_root):
+    """ntfy phone push: NTFY_URL=https://ntfy.sh/<your-topic> (no account; subscribe in the ntfy app)."""
+    return _from_env(project_root, "NTFY_URL")
 
 
 class Notifier:
-    def __init__(self, log_path, webhook_url=None, timeout=10):
+    def __init__(self, log_path, webhook_url=None, ntfy_url=None, timeout=10):
         self.log_path = Path(log_path)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        self.webhook_url, self.timeout = webhook_url, timeout
+        self.webhook_url, self.ntfy_url, self.timeout = webhook_url, ntfy_url, timeout
+
+    # higher-priority phone push for the alerts that actually need you
+    _URGENT = {"killswitch", "breaker", "dreamhack_auth", "error"}
 
     def send(self, kind, **fields):
         if kind not in TEMPLATES:
@@ -56,11 +68,19 @@ class Notifier:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         with self.log_path.open("a", encoding="utf-8") as f:
             f.write(f"{stamp} {kind} {text}\n")
-        if not self.webhook_url:
-            return False
+        ok = False
+        if self.webhook_url:          # Discord: JSON body
+            ok = self._post(self.webhook_url, json.dumps({"content": text}).encode(),
+                            {"Content-Type": "application/json"}, stamp) or ok
+        if self.ntfy_url:             # ntfy: raw text body -> phone push
+            headers = {"Title": "ctf-gram", "Tags": "warning",
+                       "Priority": "high" if kind in self._URGENT else "default"}
+            ok = self._post(self.ntfy_url, text.encode("utf-8"), headers, stamp) or ok
+        return ok
+
+    def _post(self, url, data, headers, stamp):
         try:
-            req = urllib.request.Request(self.webhook_url, data=json.dumps({"content": text}).encode(),
-                                         headers={"Content-Type": "application/json"}, method="POST")
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             urllib.request.urlopen(req, timeout=self.timeout).read()
             return True
         except Exception as e:  # alerting must never crash the supervisor

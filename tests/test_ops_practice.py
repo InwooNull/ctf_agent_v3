@@ -323,5 +323,41 @@ class SupervisorTest(unittest.TestCase):
         self.assertIn("dreamhack_auth", (self.d / "alerts.log").read_text())
 
 
+class NotifyNtfyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.posts = []
+        import ops.notify as notify_mod
+        self.notify_mod = notify_mod
+        self._orig = notify_mod.urllib.request.urlopen
+
+        class _Resp:
+            def read(self_inner): return b""
+
+        def fake_urlopen(req, timeout=None):
+            self.posts.append({"url": req.full_url, "data": req.data,
+                               "headers": {k.lower(): v for k, v in req.headers.items()}})
+            return _Resp()
+        notify_mod.urllib.request.urlopen = fake_urlopen
+
+    def tearDown(self):
+        self.notify_mod.urllib.request.urlopen = self._orig
+        self.tmp.cleanup()
+
+    def test_ntfy_push_text_and_priority(self):
+        n = Notifier(Path(self.tmp.name) / "a.log", ntfy_url="https://ntfy.sh/mytopic")
+        self.assertTrue(n.send("killswitch", detail="account_on_hold"))
+        self.assertEqual(self.posts[-1]["url"], "https://ntfy.sh/mytopic")
+        self.assertIn(b"account_on_hold", self.posts[-1]["data"])
+        self.assertEqual(self.posts[-1]["headers"].get("priority"), "high")   # urgent kind
+        n.send("solved", cid="dh_1", category="crypto", minutes=2)
+        self.assertEqual(self.posts[-1]["headers"].get("priority"), "default")  # routine kind
+
+    def test_no_sink_is_noop(self):
+        n = Notifier(Path(self.tmp.name) / "a.log")   # no webhook, no ntfy
+        self.assertFalse(n.send("error", detail="x"))
+        self.assertEqual(self.posts, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,7 @@ from pathlib import Path
 from connector import dreamhack_client as dreamhack
 from ops.breaker import CyberBreaker
 from ops.cards import CardStore
-from ops.notify import Notifier, webhook_from_env
+from ops.notify import Notifier, ntfy_from_env, webhook_from_env
 from ops.problems import ProblemQueue
 from ops.supervisor import ClaudeCLISolver, Supervisor
 from ops.usage_gate import CostModel, UsageGate
@@ -61,7 +61,8 @@ def build(cap=70.0):
     cost = CostModel(prior_pct=4.0)
     breaker = CyberBreaker(STATE / "breaker.json")
     cards = CardStore(STATE / "cards_store")
-    notifier = Notifier(STATE / "alerts.log", webhook_url=webhook_from_env(ROOT))
+    notifier = Notifier(STATE / "alerts.log", webhook_url=webhook_from_env(ROOT),
+                        ntfy_url=ntfy_from_env(ROOT))
     solver = ClaudeCLISolver(model=os.environ.get("PRACTICE_MODEL", ""),
                              allowed_tools=SOLVER_TOOLS, wall_s=2 * 3600)
     # Wire auto-collect only when a Dreamhack cookie is configured (else leave it off).
