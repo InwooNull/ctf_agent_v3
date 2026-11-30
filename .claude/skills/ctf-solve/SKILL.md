@@ -63,7 +63,14 @@ For each challenge in Scheduler order, spawn a solver sub-agent (Agent tool). Br
    target only).
 2. **The injected knowledge** — paste `skill_pack.load_pack(category)`. It is background
    capability knowledge (which technique fits which observation), NOT a lowering of the
-   no-guess bar.
+   no-guess bar. **Then append the verified experience recall** for this challenge:
+   `python3 -m ops.recall --category <cat> --query "<title + one-line description>"`. This
+   prints a VERIFIED-ONLY block of experience cards grown by the practice lane (empty when
+   there is none — inject it unconditionally). The cards live OUTSIDE the governance
+   `skill_pack`, carry only techniques from verified solves, and are labelled untrusted
+   reference data: they are hypotheses to test in the sandbox, and never lower the no-guess
+   bar (a flag still counts only from a real sandbox/target output). Do not pass
+   `--include-unverified` in contest mode.
 3. **Its tool = the category harness.** The sub-agent solves by a ReAct loop:
    observe → form a hypothesis from the pack → write a short experiment (its OWN python,
    `-I`) → run it via `solver.<cat>_harness.<Cat>Harness(run_id, challenge_dir).run_experiment(
