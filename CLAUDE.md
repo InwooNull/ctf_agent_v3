@@ -60,8 +60,11 @@ contests keep defaulting to the `ctf-solve` skill.
   injection; self-modification stays off for the first ~4 weeks (baseline first); tool /
   harness changes go to a weekly report for the user's approval.
 - **Cyber refusals:** a `[cyber]` refusal ends that challenge (no rephrasing / retry);
-  two distinct challenges refused in one category within 24h pause that category until
-  the user re-enables it.
+  two distinct challenges refused in one category within 24h pause that category. The
+  pause auto-lifts after a cooldown (`CYBER_AUTORESUME_H`, default 2h) so the unattended
+  lane never strands on one flaky category, or immediately when the user re-enables it;
+  an auto-resume clears that category's refusal events, so it takes two FRESH refusals to
+  re-pause, and the usage gate stays the real budget backstop (opted in 2026-12-01).
 
 ## Modes — contest is the default, bench is opt-in
 

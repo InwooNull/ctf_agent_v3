@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ops.breaker import CyberBreaker, looks_like_refusal
+from ops.breaker import DAY, CyberBreaker, looks_like_refusal
 from ops.cards import CardStore, FlagLeak, recall_block
 from ops.notify import Notifier
 from ops.problems import ProblemQueue
@@ -101,6 +101,39 @@ class BreakerTest(unittest.TestCase):
             b = CyberBreaker(Path(d) / "b.json", window_s=100, threshold=2)
             b.record_refusal("pwn", "a", now=0)
             self.assertFalse(b.record_refusal("pwn", "b", now=500))
+
+    def test_no_auto_resume_by_default(self):
+        # default constructor is manual-only: a pause set at ~epoch is still paused "now"
+        with tempfile.TemporaryDirectory() as d:
+            b = CyberBreaker(Path(d) / "b.json", window_s=DAY, threshold=2)
+            b.record_refusal("misc", "a", now=0)
+            b.record_refusal("misc", "b", now=10)
+            self.assertTrue(b.is_paused("misc"))          # real time.time(), no cooldown
+            self.assertEqual(b.sweep_resumed(), [])
+
+    def test_auto_resume_after_cooldown(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "b.json"
+            b = CyberBreaker(p, window_s=DAY, threshold=2, auto_resume_s=3600)
+            b.record_refusal("misc", "a", now=0)
+            self.assertTrue(b.record_refusal("misc", "b", now=10))    # paused at now=10
+            self.assertTrue(b.is_paused("misc", now=100))             # within cooldown
+            self.assertEqual(b.sweep_resumed(now=100), [])            # nothing due yet
+            self.assertEqual(b.sweep_resumed(now=3700), ["misc"])     # cooldown elapsed
+            self.assertFalse(b.is_paused("misc", now=3700))
+            self.assertFalse(b.paused_categories(now=3700))
+            # the auto-resume persisted to disk
+            self.assertFalse(CyberBreaker(p, auto_resume_s=3600).is_paused("misc", now=3700))
+
+    def test_auto_resume_needs_fresh_threshold_to_repause(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = CyberBreaker(Path(d) / "b.json", window_s=DAY, threshold=2, auto_resume_s=3600)
+            b.record_refusal("misc", "a", now=0)
+            b.record_refusal("misc", "b", now=1)                      # paused at now=1
+            # after cooldown one fresh refusal must NOT immediately re-pause (events cleared)
+            self.assertFalse(b.record_refusal("misc", "c", now=4000))
+            self.assertFalse(b.is_paused("misc", now=4000))
+            self.assertTrue(b.record_refusal("misc", "d", now=4001))  # 2nd fresh -> re-pause
 
     def test_detector(self):
         self.assertTrue(looks_like_refusal("API Error: [cyber] request blocked"))
@@ -258,6 +291,17 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(s.tick(), "refused")
         self.assertTrue(self.b.is_paused("pwn"))
         self.assertEqual(s.tick(), "idle")          # c is never started
+
+    def test_breaker_auto_resumes_and_alerts(self):
+        self.b = CyberBreaker(self.d / "breaker.json", auto_resume_s=3600)
+        self.q.add("a", "local", "misc", "/c/a", flag_format="flag{...}")
+        self.b.record_refusal("misc", "x", now=0)
+        self.b.record_refusal("misc", "y", now=1)             # misc paused at now=1
+        self.assertEqual(self.sup([]).tick(now=100), "idle")  # within cooldown: misc excluded
+        rd = self.fake_run("r2", "nope\n")
+        out = self.sup([SolveResult("solved_claim", candidate="flag{z}", run_dir=rd)]).tick(now=4000)
+        self.assertNotEqual(out, "idle")                      # cooldown elapsed -> misc eligible
+        self.assertIn("breaker_resume", (self.d / "alerts.log").read_text())
 
     def test_killswitch_pauses_everything(self):
         self.q.add("a", "local", "web", "/c/a")

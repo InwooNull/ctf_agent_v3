@@ -37,6 +37,19 @@ DH_BATCH = int(os.environ.get("DREAMHACK_BATCH", "12"))
 DH_INBOX = os.environ.get("DREAMHACK_INBOX") or str(ROOT.parent / "ctf_inbox")
 
 
+def _autoresume_s():
+    """Cyber-pause auto-resume cooldown, in seconds. Default 2h so the unattended lane
+    never strands on one repeatedly-refused category (the usage gate stays the real budget
+    backstop). Override with CYBER_AUTORESUME_H in config/practice.env; 0 or a non-positive
+    value restores manual-only re-enable."""
+    raw = dh_oracle._env_flag(ROOT, "CYBER_AUTORESUME_H")
+    try:
+        hours = float(raw) if raw else 2.0
+    except ValueError:
+        hours = 2.0
+    return hours * 3600 if hours > 0 else None
+
+
 def _dreamhack_collector(queue):
     """Closure the supervisor calls when the queue is low. Returns (added, auth_ok).
     No cookie / expired session -> (0, False) so auto-collect pauses with one alert."""
@@ -60,7 +73,7 @@ def build(cap=70.0):
     queue.reset_running()   # recover challenges a prior killed run left mid-solve
     gate = UsageGate(cap_5h=cap, cap_weekly=cap)
     cost = CostModel(prior_pct=4.0)
-    breaker = CyberBreaker(STATE / "breaker.json")
+    breaker = CyberBreaker(STATE / "breaker.json", auto_resume_s=_autoresume_s())
     cards = CardStore(STATE / "cards_store")
     notifier = Notifier(STATE / "alerts.log", webhook_url=webhook_from_env(ROOT),
                         ntfy_url=ntfy_from_env(ROOT))
@@ -89,6 +102,8 @@ def main(argv=None):
         print("usage:", None if snap is None else
               f"5h {snap.five_hour_pct}% / weekly {snap.weekly_pct}% (cap {args.cap}%)")
         print("paused categories:", breaker.paused_categories())
+        print("cyber auto-resume:", f"{breaker.auto_resume_s / 3600:.1f}h cooldown"
+              if breaker.auto_resume_s else "off (manual re-enable)")
         print("cards:", sup.cards.count())
         print("dh_oracle:", "ON" if sup.oracle else "OFF (Lever 1; set DH_ORACLE=1 to enable)")
         return 0

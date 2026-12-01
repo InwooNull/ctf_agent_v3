@@ -215,7 +215,7 @@ class Supervisor:
         usage gate (collection spends no model usage), so the queue is full when usage resets."""
         if not self.collector or self._collect_disabled:
             return
-        if self.queue.active_count(exclude_categories=self.breaker.paused_categories()) >= self.min_queue:
+        if self.queue.active_count(exclude_categories=self.breaker.paused_categories(now)) >= self.min_queue:
             return
         if now - self._last_collect < self.collect_cooldown_s:
             return
@@ -240,8 +240,10 @@ class Supervisor:
         now = time.time() if now is None else now
         if self.pause_file.exists():
             self.heartbeat("paused"); return "paused"
+        for cat in self.breaker.sweep_resumed(now):   # auto-lift elapsed cyber pauses
+            self.notify.send("breaker_resume", category=cat)
         self.maybe_replenish(now)   # keep the queue fed (no model usage; before the gate)
-        problem = self.queue.next(exclude_categories=self.breaker.paused_categories())
+        problem = self.queue.next(exclude_categories=self.breaker.paused_categories(now))
         if not problem:
             self.heartbeat("idle"); return "idle"
         snap = self.usage_probe() if self.usage_probe else None
