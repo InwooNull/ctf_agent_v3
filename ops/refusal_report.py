@@ -56,20 +56,39 @@ def _blocks(ev):
         yield role, "event", json.dumps(ev, ensure_ascii=False)
 
 
+# The Claude Code CLI renders an API-level safety block as its own error envelope, e.g.
+# "...with Opus 5.5. Send feedback with /feedback or learn more: https://support.claude.com/
+#  en/articles/8106465\n\nDetails: `[cyber]`". That is a GENUINE cyber-safeguard block of the
+# solver's request, not the challenge files happening to contain the token.
+_API_ENVELOPE = ("support.claude.com", "/feedback", "Details:")
+
+
+def _looks_like_api_block(text):
+    return sum(k in text for k in _API_ENVELOPE) >= 2
+
+
 def _classify_event(ev):
-    """Return (where, pattern, snippet) for the first block that trips a refusal pattern,
-    scanning the block texts (not the whole-event JSON the supervisor uses)."""
+    """Return (kind, where, pattern, snippet) for the first block that trips a refusal
+    pattern, scanning block texts (not the whole-event JSON the supervisor matches on).
+    kind: 'api_block' (CLI error envelope = genuine API safeguard), 'model_refusal'
+    (assistant prose), or 'tool_content' (challenge files / a command the solver ran)."""
     for role, bt, text in _blocks(ev):
         pat, m = _matched_pattern(text)
         if m:
             a = max(0, m.start() - 120)
             snip = text[a:m.end() + 120].replace("\n", " ")
-            return f"{role}/{bt}", pat, snip
-    # matched on the event envelope but not any readable block (rare): fall back
-    pat, m = _matched_pattern(json.dumps(ev, ensure_ascii=False))
+            if _looks_like_api_block(text):
+                kind = "api_block"
+            elif role == "assistant" and bt == "text":
+                kind = "model_refusal"
+            else:
+                kind = "tool_content"
+            return kind, f"{role}/{bt}", pat, snip
+    blob = json.dumps(ev, ensure_ascii=False)
+    pat, m = _matched_pattern(blob)
     if m:
-        return "envelope", pat, "(match only in event metadata)"
-    return None, None, None
+        return ("api_block" if _looks_like_api_block(blob) else "tool_content"), "envelope", pat, "(match only in event metadata)"
+    return None, None, None, None
 
 
 def report(category=None):
@@ -83,7 +102,7 @@ def report(category=None):
         args.append(category)
     rows = con.execute(q + " ORDER BY updated DESC", args).fetchall()
     print(f"refused challenges: {len(rows)}" + (f" (category={category})" if category else ""))
-    tally = {"model_refusal": 0, "tool_content": 0, "no_log": 0, "no_match_in_log": 0}
+    tally = {"api_block": 0, "model_refusal": 0, "tool_content": 0, "no_log": 0, "no_match_in_log": 0}
     for pid, cat, note, updated in rows:
         log = WORK / pid / "solver.stream.jsonl"
         head = f"\n── {pid} [{cat}]  note={note!r}"
@@ -104,13 +123,14 @@ def report(category=None):
             print(head + "  → marked refused but NO refusal pattern now in log (log changed?)")
             tally["no_match_in_log"] += 1
             continue
-        where, pat, snip = hit
-        genuine = where.startswith("assistant/text")
-        kind = "MODEL REFUSAL (genuine?)" if genuine else "TOOL/CHALLENGE CONTENT (false-positive?)"
-        tally["model_refusal" if genuine else "tool_content"] += 1
+        kind, where, pat, snip = hit
+        label = {"api_block": "API CYBER BLOCK (genuine safeguard on the solver request)",
+                 "model_refusal": "MODEL REFUSAL (assistant prose)",
+                 "tool_content": "CHALLENGE/TOOL CONTENT (detector false-positive)"}[kind]
+        tally[kind] += 1
         print(head)
         print(f"     where : {where}")
-        print(f"     match : /{pat}/   → {kind}")
+        print(f"     match : /{pat}/   → {label}")
         print(f"     snip  : …{snip[:260]}…")
     print("\nsummary:", tally)
     con.close()
