@@ -112,7 +112,8 @@ def _read_stream(stream_path):
         parts.append(json.dumps(ev, ensure_ascii=False))
         if not isinstance(ev, dict):      # a stream line can be a bare JSON string/number
             continue
-        content = (ev.get("message") or {}).get("content")
+        msg = ev.get("message")           # 'message' may be absent, a string, or a dict
+        content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             continue
         for b in content:
