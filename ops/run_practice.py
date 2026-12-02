@@ -30,11 +30,17 @@ ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / "store" / "practice"
 SOLVER_TOOLS = ["Bash", "BashOutput", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "Skill", "TodoWrite"]
 
-# Auto-collect (replenish) config — overridable via env in config/practice.env.
-DH_CATEGORIES = tuple(c.strip() for c in os.environ.get("DREAMHACK_CATEGORIES", "crypto,misc,rev").split(",") if c.strip())
-DH_MAX_TIER = int(os.environ.get("DREAMHACK_MAX_TIER", "6"))
-DH_BATCH = int(os.environ.get("DREAMHACK_BATCH", "12"))
-DH_INBOX = os.environ.get("DREAMHACK_INBOX") or str(ROOT.parent / "ctf_inbox")
+# Auto-collect (replenish) config — overridable via env OR config/practice.env.
+# The live service has no systemd EnvironmentFile, so os.environ alone never carries
+# these; _env_flag reads practice.env directly (os.environ still wins when set), the
+# same way the cookie / webhook / DH_ORACLE flags are read.
+def _cfg(key, default=""):
+    return dh_oracle._env_flag(ROOT, key) or default
+
+DH_CATEGORIES = tuple(c.strip() for c in _cfg("DREAMHACK_CATEGORIES", "crypto,misc,rev").split(",") if c.strip())
+DH_MAX_TIER = int(_cfg("DREAMHACK_MAX_TIER", "6"))
+DH_BATCH = int(_cfg("DREAMHACK_BATCH", "12"))
+DH_INBOX = _cfg("DREAMHACK_INBOX") or str(ROOT.parent / "ctf_inbox")
 
 
 def _autoresume_s():
