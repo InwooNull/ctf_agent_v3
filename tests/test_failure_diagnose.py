@@ -103,6 +103,14 @@ class MultiLabelTest(unittest.TestCase):
         self.assertEqual(r["bucket"], "budget")
         self.assertTrue(r["actionable"])
 
+    def test_nondict_stream_lines_dont_crash(self):
+        # real streams can have a line that is a bare JSON string/number, not an object
+        d = Path(tempfile.mkdtemp())
+        p = d / "solver.stream.jsonl"
+        p.write_text('"just a string"\n42\n{"type":"assistant","message":{"content":[{"type":"text","text":"gdb: command not found"}]}}')
+        r = fd.diagnose_trajectory("dh_x", "failed", "gave_up", p)
+        self.assertIn("tool_gap", r["labels"])
+
     def test_giveup_without_traction_is_no_traction(self):
         # gave_up with zero successful experiments => no_traction label, ambiguous bucket
         r = fd.diagnose_trajectory("dh_x", "failed", "gave_up", _stream_exps(n_ok=0, n_err=2))

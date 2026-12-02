@@ -110,6 +110,8 @@ def _read_stream(stream_path):
             parts.append(line)
             continue
         parts.append(json.dumps(ev, ensure_ascii=False))
+        if not isinstance(ev, dict):      # a stream line can be a bare JSON string/number
+            continue
         content = (ev.get("message") or {}).get("content")
         if not isinstance(content, list):
             continue
