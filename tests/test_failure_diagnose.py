@@ -17,6 +17,23 @@ def _stream(text):
     return p
 
 
+def _stream_exps(n_ok, n_err=0, prose=""):
+    """A stream with n_ok successful and n_err failed tool_result events (+ optional prose)."""
+    d = Path(tempfile.mkdtemp())
+    p = d / "solver.stream.jsonl"
+    lines = []
+    if prose:
+        lines.append(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": prose}]}}))
+    for _ in range(n_ok):
+        lines.append(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}}))
+        lines.append(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "output", "is_error": False}]}}))
+    for _ in range(n_err):
+        lines.append(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}}))
+        lines.append(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "boom", "is_error": True}]}}))
+    p.write_text("\n".join(lines))
+    return p
+
+
 class ClassifyTest(unittest.TestCase):
     def _bucket(self, status, note, text):
         return fd.diagnose_trajectory("dh_x", status, note, _stream(text))["bucket"]
@@ -40,6 +57,13 @@ class ClassifyTest(unittest.TestCase):
     def test_harness_fault(self):
         self.assertEqual(self._bucket("failed", "gave_up", "docker: Cannot connect to the Docker daemon"), "harness_bug")
 
+    def test_agent_traceback_is_not_harness(self):
+        # the agent's OWN python erroring must NOT be read as a harness fault
+        tb = "Traceback (most recent call last):\n  File x\nValueError: bad pad"
+        self.assertEqual(self._bucket("failed", "gave_up", tb), "ambiguous")
+        self.assertEqual(self._bucket("failed", "gave_up", "PermissionError: [Errno 13] denied"), "ambiguous")
+        self.assertEqual(self._bucket("failed", "gave_up", "OSError: broken pipe"), "ambiguous")
+
     def test_plain_giveup_is_ambiguous_not_a_gap(self):
         # a hard fail with no crisp signal must NOT be mislabelled a tool/skill gap
         r = fd.diagnose_trajectory("dh_x", "failed", "gave_up", _stream("tried a few ideas, no luck"))
@@ -56,6 +80,34 @@ class ClassifyTest(unittest.TestCase):
         r = fd.diagnose_trajectory("dh_x", "failed", "candidate not backed by a sandbox execution",
                                    Path("/nonexistent/solver.stream.jsonl"))
         self.assertEqual(r["bucket"], "fws")
+
+
+class MultiLabelTest(unittest.TestCase):
+    def test_fws_and_tool_gap_both_labelled(self):
+        # fws (note) co-occurring with a tool gap (transcript) must expose BOTH — the
+        # single bucket would show only fws and hide the tool gap.
+        r = fd.diagnose_trajectory("dh_x", "failed", "candidate not backed by a sandbox execution",
+                                   _stream("ModuleNotFoundError: No module named 'pwn'"))
+        self.assertIn("fws", r["labels"])
+        self.assertIn("tool_gap", r["labels"])
+
+    def test_n_exp_ok_counted_from_stream(self):
+        r = fd.diagnose_trajectory("dh_x", "failed", "gave_up", _stream_exps(n_ok=3, n_err=1))
+        self.assertEqual(r["n_exp_ok"], 3)
+        self.assertEqual(r["n_exp"], 4)
+
+    def test_budget_with_progress_is_budget_not_ambiguous(self):
+        # gave_up WITH successful experiments => budget (AUTO), not the ambiguous sink
+        r = fd.diagnose_trajectory("dh_x", "failed", "gave_up", _stream_exps(n_ok=2))
+        self.assertIn("budget", r["labels"])
+        self.assertEqual(r["bucket"], "budget")
+        self.assertTrue(r["actionable"])
+
+    def test_giveup_without_traction_is_no_traction(self):
+        # gave_up with zero successful experiments => no_traction label, ambiguous bucket
+        r = fd.diagnose_trajectory("dh_x", "failed", "gave_up", _stream_exps(n_ok=0, n_err=2))
+        self.assertIn("no_traction", r["labels"])
+        self.assertEqual(r["bucket"], "ambiguous")
 
 
 class CollectReportTest(unittest.TestCase):

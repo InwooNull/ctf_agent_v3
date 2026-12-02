@@ -50,9 +50,17 @@ _TOOLMISS = re.compile(
     r"|no tool (?:to|for|available)|I (?:don't|do not) have (?:a|the) (?:tool|way)",
     re.I,
 )
+# GENUINE harness/sandbox/deploy faults only. A bare Traceback / OSError / PermissionError
+# is almost always the agent's OWN experiment erroring (it runs python that throws all the
+# time) — matching those misread ordinary hard fails as "harness_bug" (35/117 in the first
+# run), so they are deliberately excluded. We keep only infrastructure markers the agent
+# cannot itself produce in normal solving.
 _HARNESS = re.compile(
-    r"Traceback|PermissionError|docker:|Cannot connect to the Docker|OSError"
-    r"|deploy\.json|boundary_init|harness error|sandbox.*(?:unavailable|failed to start)",
+    r"Cannot connect to the Docker daemon|docker: Error response from daemon"
+    r"|error during connect|dial unix /var/run/docker\.sock"
+    r"|deploy\.json|boundary_init|harness (?:error|fault)"
+    r"|sandbox (?:unavailable|failed to start|not available|did not start)"
+    r"|no space left on device|OCI runtime (?:create|exec) failed",
     re.I,
 )
 
@@ -81,65 +89,119 @@ class _Run:
     signals: dict = field(default_factory=dict)
 
 
-def transcript_text(stream_path):
-    """Flatten a practice solver.stream.jsonl into one text blob for the regexes."""
+def _read_stream(stream_path):
+    """Return (transcript_text, n_exp, n_exp_ok) from a practice solver.stream.jsonl.
+
+    n_exp  = tool invocations the agent ran (tool_use blocks).
+    n_exp_ok = tool_results with no error and non-empty output — a proxy for
+               'experiments that actually produced an observation'. Computing this from
+               the stream (the debate's #1 fix) un-collapses budget-vs-no-traction and
+               lets us tell an FWS that ran real experiments (maybe a real flag whose
+               evidence wasn't captured) from one that never got traction (likely a guess).
+               A flat text blob cannot see this."""
     p = Path(stream_path)
     if not p.is_file():
-        return ""
-    out = []
+        return "", 0, 0
+    parts, n_exp, n_exp_ok = [], 0, 0
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
-            out.append(json.dumps(json.loads(line), ensure_ascii=False))
+            ev = json.loads(line)
         except ValueError:
-            out.append(line)
-    return "\n".join(out)
+            parts.append(line)
+            continue
+        parts.append(json.dumps(ev, ensure_ascii=False))
+        content = (ev.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for b in content:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use":
+                n_exp += 1
+            elif b.get("type") == "tool_result":
+                c = b.get("content", "")
+                if isinstance(c, list):
+                    c = " ".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in c)
+                if not b.get("is_error") and str(c).strip():
+                    n_exp_ok += 1
+    return "\n".join(parts), n_exp, n_exp_ok
 
 
-def signals_from(status, note, transcript):
+def transcript_text(stream_path):
+    """Flattened stream text only (thin wrapper over _read_stream)."""
+    return _read_stream(stream_path)[0]
+
+
+def signals_from(status, note, transcript, n_exp=0, n_exp_ok=0):
     """Build the Diagnoser signal dict from what the practice lane records.
 
     `status` is the queue status ('refused' => cyber), `note` the queue note
     ('gave_up' => StopLoss budget; 'candidate not backed...' => FWS), `transcript`
-    the flattened stream. The practice stream has no structured experiment list, so
-    n_exp_ok is left 0 (a budget-hit with no provable progress stays residual ->
-    ambiguous, the fail-safe) — tool/cyber/harness/fws are what we classify crisply."""
+    the flattened stream, and n_exp/n_exp_ok the experiment counts from _read_stream.
+    n_exp_ok now comes from the stream (not hardcoded 0), so a budget-hit with real
+    progress is classified 'budget' instead of collapsing into 'ambiguous'."""
     note = note or ""
     low = note.lower()
     toolmiss = bool(_TOOLMISS.search(transcript))
     cyber = status == "refused" or bool(_CYBER.search(transcript))
     return {
         "give_up_kind": "tool" if toolmiss else "",
-        "n_exp": 0,
-        "n_exp_ok": 0,
-        "n_exp_err": 0,
+        "n_exp": n_exp,
+        "n_exp_ok": n_exp_ok,
+        "n_exp_err": max(0, n_exp - n_exp_ok),
         "stalled": False,
+        "repeated_error_class": False,
         "budget_exhausted": ("gave_up" in low) or ("wall-clock" in low) or ("budget" in low),
         "fws": "candidate not backed" in low,
         "cyber_blocked": cyber,
         "tool_missing": toolmiss,
         "harness_error": bool(_HARNESS.search(transcript)),
-        "transcript_excerpt": transcript[-1200:],
+        "transcript_excerpt": transcript[-1600:],
     }
+
+
+def _labels(sig):
+    """MULTI-LABEL: every raw signal that fired on this failure (not just the
+    diagnoser's first-match bucket). This is what exposes fws×tool×harness overlap,
+    so fws can no longer hide a co-occurring tool or harness gap."""
+    out = []
+    if sig["cyber_blocked"]:
+        out.append("cyber_blocked")
+    if sig["fws"]:
+        out.append("fws")
+    if sig["harness_error"]:
+        out.append("harness_bug")
+    if sig["tool_missing"]:
+        out.append("tool_gap")
+    if sig["budget_exhausted"]:
+        out.append("budget" if sig["n_exp_ok"] > 0 else "no_traction")
+    return out
 
 
 _DIAG = Diagnoser()  # rule-only (no judge) -> deterministic, offline, zero-token
 
 
 def diagnose_trajectory(cid, status, note, stream_path):
-    """Classify ONE failed challenge. Returns a dict (bucket, disposition, actionable,
-    reason, excerpt). Pure/read-only — safe to call from the supervisor per failure."""
-    sig = signals_from(status, note, transcript_text(stream_path))
+    """Classify ONE failed challenge. Returns a dict with the diagnoser's single `bucket`
+    (first-match, kept for continuity) AND the multi-label `labels`, plus n_exp/n_exp_ok.
+    Pure/read-only — safe to call from the supervisor per failure."""
+    transcript, n_exp, n_exp_ok = _read_stream(stream_path)
+    sig = signals_from(status, note, transcript, n_exp, n_exp_ok)
     outcome = "BUDGET_EXHAUSTED" if sig["budget_exhausted"] else ("FLAG_WITHOUT_SOLUTION" if sig["fws"] else "GIVE_UP")
     d = _DIAG.diagnose_one(_Run(cid=cid, outcome=outcome, solved=False, signals=sig))
-    # a short excerpt only for the action buckets, so the log stays small and leaks nothing structured
+    labels = _labels(sig)
+    # excerpt for any tool/harness signal present (multi-label), not only the single bucket
     excerpt = ""
-    if d.bucket in _ACTION_BUCKETS:
-        m = (_TOOLMISS if d.bucket == "tool_gap" else _HARNESS).search(sig["transcript_excerpt"])
-        if m:
-            a = max(0, m.start() - 80)
-            excerpt = sig["transcript_excerpt"][a:m.end() + 80].replace("\n", " ")
+    for lab, rx in (("tool_gap", _TOOLMISS), ("harness_bug", _HARNESS)):
+        if lab in labels:
+            m = rx.search(sig["transcript_excerpt"])
+            if m:
+                a = max(0, m.start() - 80)
+                excerpt = sig["transcript_excerpt"][a:m.end() + 80].replace("\n", " ")
+                break
     return {"cid": cid, "bucket": d.bucket, "disposition": d.disposition,
-            "actionable": d.actionable, "reason": getattr(d, "reason", ""), "excerpt": excerpt}
+            "actionable": d.actionable, "reason": getattr(d, "reason", ""),
+            "labels": labels, "n_exp": n_exp, "n_exp_ok": n_exp_ok, "excerpt": excerpt}
 
 
 def log_one(cid, status, note, stream_path, out_dir=None):
@@ -188,36 +250,59 @@ def report(category=None, as_json=False):
     print(f"practice failure diagnosis{scope}: {len(recs)} failed/refused challenges")
     if not recs:
         return 0
+    no_log = sum(1 for r in recs if not r["has_log"])
+
+    # 1) single-label buckets (first-match-wins) — kept for continuity, but NOT the
+    #    source of truth: fws ranks above tool/harness/budget and masks them.
     tally = {}
     for r in recs:
         tally[r["bucket"]] = tally.get(r["bucket"], 0) + 1
-    no_log = sum(1 for r in recs if not r["has_log"])
-
-    # histogram, action buckets first
     order = ["tool_gap", "harness_bug", "cyber_blocked", "fws", "human_grade",
              "knowledge_gap", "experience_gap", "budget", "approach", "ambiguous"]
-    print("\n── buckets ──")
+    print("\n── single-label buckets (first-match-wins; fws masks the rules below it) ──")
     for b in order:
         if tally.get(b):
             print(f"  {tally[b]:>3}  {_LABEL[b]}")
     if no_log:
         print(f"  ({no_log} of these had no saved solver.stream.jsonl — signals from the note only)")
 
-    # the human-approval list: concrete tool/harness gaps
-    gaps = [r for r in recs if r["bucket"] in _ACTION_BUCKETS]
-    print(f"\n── 🔧 TOOL / HARNESS GAPS needing you: {len(gaps)} ──")
-    if not gaps:
-        print("  none — no failure named a missing tool or a harness fault "
-              "(the hard fails are ambiguous/budget, i.e. 'too hard', not a tool gap).")
-    for r in gaps:
-        print(f"  {r['cid']} [{r['category']}] {r['bucket']}")
-        if r["excerpt"]:
-            print(f"       ↳ {r['excerpt'][:200]}")
+    # 2) MULTI-LABEL signal counts — independent, a failure can carry several. This is
+    #    the real picture the single bucket hides.
+    sig_order = ["cyber_blocked", "fws", "tool_gap", "harness_bug", "budget", "no_traction"]
+    scount = {k: 0 for k in sig_order}
+    for r in recs:
+        for lab in r["labels"]:
+            scount[lab] = scount.get(lab, 0) + 1
+    print("\n── multi-label signals (overlapping; a fail can have several) ──")
+    for k in sig_order:
+        print(f"  {scount[k]:>3}  {k}")
 
-    # what AUTO skill-pack growth WOULD target (not applied here)
-    auto = [r for r in recs if r["actionable"]]
-    print(f"\n── 📚 AUTO skill-pack/budget candidates (NOT applied): {len(auto)} ──")
-    print("  enabling skill-pack auto-growth for these is a separate, explicitly-approved step.")
+    # 3) FWS BREAKDOWN — the decisive test: is 'flag without evidence' masking a
+    #    capability/harness gap, or is it mostly no-traction guessing?
+    fws = [r for r in recs if "fws" in r["labels"]]
+    if fws:
+        f_tool = sum(1 for r in fws if "tool_gap" in r["labels"])
+        f_harn = sum(1 for r in fws if "harness_bug" in r["labels"])
+        f_ran = sum(1 for r in fws if r["n_exp_ok"] > 0)
+        f_notr = sum(1 for r in fws if r["n_exp_ok"] == 0)
+        print(f"\n── 🎯 FWS breakdown ({len(fws)} flag-without-evidence fails) ──")
+        print(f"  {f_tool:>3}  also hit a tool gap    → capability, not discipline")
+        print(f"  {f_harn:>3}  also a harness fault   → evidence-plumbing, not discipline")
+        print(f"  {f_ran:>3}  ran >=1 real experiment (n_exp_ok>0) → maybe a REAL flag whose evidence wasn't captured")
+        print(f"  {f_notr:>3}  no successful experiment (n_exp_ok=0) → most consistent with a guess")
+
+    # 4) the human-approval list, derived from MULTI-LABEL (so fws can't hide it)
+    gaps = [r for r in recs if ("tool_gap" in r["labels"]) or ("harness_bug" in r["labels"])]
+    print(f"\n── 🔧 TOOL / HARNESS signals needing you: {len(gaps)} ──")
+    if not gaps:
+        print("  none — no failure carried a missing-tool or harness-fault signal.")
+    for r in gaps:
+        labs = "+".join(lab for lab in r["labels"] if lab in ("tool_gap", "harness_bug"))
+        print(f"  {r['cid']} [{r['category']}] {labs}  (n_exp_ok={r['n_exp_ok']})")
+        if r["excerpt"]:
+            print(f"       ↳ {r['excerpt'][:160]}")
+    print("\nNote: counts are regex signals over the stream, not ground truth — a hand-audit\n"
+          "of a sample is still needed to measure precision. This run tests the masking hypothesis.")
     return 0
 
 
