@@ -1,0 +1,15 @@
+# systemd oneshot: export experience cards to the tracked NDJSON and push.
+# Driven by ctf-cards-sync.timer. Install from ops/gram/05_enable_cards_sync.sh.
+# Runs as the practice user so it reuses that user's git push credentials.
+[Unit]
+Description=ctf_agent_v3 experience-card sync (export + push)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=/home/__USER__/ctf_agent_v3
+Environment=HOME=/home/__USER__
+Environment=PATH=/home/__USER__/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/env bash ops/gram/sync_cards.sh

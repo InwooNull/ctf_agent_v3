@@ -1,0 +1,12 @@
+# Hourly experience-card sync. Export is a no-op commit-wise when nothing new was solved,
+# so an idle hour costs only a tiny git fetch. Install from ops/gram/05_enable_cards_sync.sh.
+[Unit]
+Description=hourly experience-card sync for ctf_agent_v3
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
