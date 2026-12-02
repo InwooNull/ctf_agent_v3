@@ -24,7 +24,14 @@ from tools import sandbox
 from tools.run_tool import run_tool
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-CRYPTO_IMAGE = "ctfagent-crypto:0.1"
+# DEFAULT bumped 0.1 -> 0.2 (2026-12-02): a hand-audit found the gram had NO ctfagent-crypto
+# image built at all, so crypto challenges ran on the bare python base (no pycryptodome /
+# sympy / sage) — e.g. seed_05_rsa_smallfactor probed msieve/cado-nfs/ecm/gp/sage/pari/flint
+# and found them ALL missing, leaving only a slow sympy ECM that timed out. 0.2 is a strict
+# superset of 0.1 (adds SageMath / fpylll / RsaCtfTool for real factoring + Coppersmith).
+# Both crypto:0.1 and 0.2 must be built on the gram (ops/gram/02_build_images.sh crypto).
+CRYPTO_IMAGE = "ctfagent-crypto:0.2"
+CRYPTO_IMAGE_BASELINE = "ctfagent-crypto:0.1"
 CONTAINER_INPUT = "/input"
 
 # The one tool the crypto reasoner may run: arbitrary python, untrusted, so it is

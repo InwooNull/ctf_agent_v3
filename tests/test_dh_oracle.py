@@ -55,8 +55,11 @@ class SubmitResultTest(unittest.TestCase):
         self.assertEqual(dh._submit_result(up, "application/json", 200)[0], "correct")
         same = b'{"previous":{"wargame_score":42},"current":{"wargame_score":42}}'
         self.assertEqual(dh._submit_result(same, "application/json", 200)[0], "incorrect")
-        # only 'previous' (no 'current' yet) -> unrecognised, never a false correct
-        self.assertEqual(dh._submit_result(b'{"previous":{"wargame_score":42}}', "application/json", 200)[0], "error")
+        # only 'previous', no higher 'current' -> DH processed it and the score didn't rise
+        # => a WRONG flag (incorrect), not an indeterminate 'error'. Still never a false correct.
+        self.assertEqual(dh._submit_result(b'{"previous":{"wargame_score":42}}', "application/json", 200)[0], "incorrect")
+        # a genuinely unrecognised shape (no score state at all) stays 'error' (indeterminate)
+        self.assertEqual(dh._submit_result(b'{"foo":1}', "application/json", 200)[0], "error")
 
 
 class SubmitterTest(unittest.TestCase):

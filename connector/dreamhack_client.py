@@ -327,6 +327,12 @@ def _submit_result(body, ctype, http_status=None):
             ps, cs = prev.get("wargame_score"), cur.get("wargame_score")
             if isinstance(ps, (int, float)) and isinstance(cs, (int, float)):
                 return ("correct" if cs > ps else "incorrect"), msg
+        if isinstance(prev, dict):
+            # DH returned the user's score state but no higher 'current' block: the submit
+            # was processed and the score did NOT rise => a WRONG flag, not an indeterminate
+            # 'error'. Still false-positive-safe (never 'correct'); this just stops a known-
+            # wrong candidate being re-submitted as a retryable 'error' (observed on dh_2927).
+            return "incorrect", msg
         rv = str(data.get("result") or data.get("status") or "").lower()
         if rv in ("correct", "solved", "success"):
             return "correct", msg

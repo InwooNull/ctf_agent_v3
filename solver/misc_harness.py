@@ -16,10 +16,14 @@ the shared verifier rule (a container experiment whose stdout printed the flag).
 """
 from solver.crypto_harness import CryptoHarness, ExperimentOutcome  # noqa: F401
 
-MISC_IMAGE = "ctfagent-misc:0.1"  # pinned baseline (test_misc_pipeline); the finals
-# image ctfagent-misc:0.3 (Phase 42: +sleuthkit/john/zbar/vol3+symbols/hashcat) is
-# selected explicitly via image= by a C1 misc run, exactly as rev kept 0.1 default and
-# passed 0.2 to its C1 runner. 0.3 tool knowledge lives in the skills/misc router pack.
+# DEFAULT bumped 0.1 -> 0.6 (2026-12-02): a hand-audit of practice failures found the
+# solver running on the baseline 0.1 image, which lacks pycryptodome / tesseract / cv2 /
+# stegseek, so misc challenges hit ModuleNotFoundError('Crypto') and couldn't OCR image
+# flags. 0.6 is a strict superset (0.5 tools + pycryptodome), so defaulting to it only
+# ADDS capability — no solve regresses. Tests reference MISC_IMAGE by symbol and skip when
+# the image isn't built locally, so this is safe. The 0.1 baseline still builds in the chain.
+MISC_IMAGE = "ctfagent-misc:0.6"
+MISC_IMAGE_BASELINE = "ctfagent-misc:0.1"  # the old default, kept for reference
 MISC_IMAGE_FINALS = "ctfagent-misc:0.5"  # Phase 49a: 0.4 + tesseract(OCR)/opencv(cv2)/stegseek+wordlist
 MISC_IMAGE_CRYPTO = "ctfagent-misc:0.6"  # Phase 52: 0.5 + pycryptodome (AES/RSA final-layer decryption in-container)
 # Tools available inside the image (for prompt/info surfaces; execution is via
