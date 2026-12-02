@@ -278,6 +278,7 @@ class Supervisor:
             return "killswitch"
         if res.status == "refused":
             self.queue.mark(pid, "refused", "cyber refusal")
+            self._diagnose(pid, "refused", "cyber refusal")
             if self.breaker.record_refusal(cat, pid):
                 self.notify.send("breaker", category=cat)
             return "refused"
@@ -303,8 +304,20 @@ class Supervisor:
         note = res.note or ("candidate not backed by a sandbox execution" if res.candidate else res.status)
         self.queue.mark(pid, "failed", note)
         self._card_each(cat, pid, problem, res.techniques[:2], "unverified", "failure", res.model)
+        self._diagnose(pid, "failed", note)
         self.notify.send("failed", cid=pid, category=cat, detail=note)
         return "failed"
+
+    def _diagnose(self, pid, status, note):
+        """Log-only failure diagnosis (read-only; classifies WHY it failed and surfaces
+        tool/harness gaps for a human). Reuses growth.diagnoser; never breaks a tick."""
+        try:
+            from ops import failure_diagnose as fd
+            root = getattr(self.solver, "workdir_root", self.state_dir / "work")
+            fd.log_one(pid, status, note, Path(root) / pid / "solver.stream.jsonl",
+                       out_dir=self.state_dir / "diagnosis")
+        except Exception:
+            pass
 
     def _card_each(self, cat, pid, problem, techniques, trust, source, model):
         """Record one card per technique; never let a bad/leaky line fail the tick."""
